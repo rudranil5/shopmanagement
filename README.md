@@ -1,4 +1,4 @@
-SHOP TILL - SETUP GUIDE
+## SHOP TILL - SETUP GUIDE
 
 WHAT THE APP NEEDS
   - Python 3.9 or newer (only to run from source; not needed on a computer using the built .exe)
