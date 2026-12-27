@@ -63,3 +63,14 @@ KEYS
 BILLING
   The seller scans an item, or types its barcode, product ID or name and presses Enter.
   The small box on the right sets how many pieces. The list is the bill being made.
+
+PRINTING
+  Billing -> Print last bill, or Transactions -> select a sale row -> Print bill.
+  A preview opens; choose your printer and press Print (or print to PDF).
+  Put your shop name, address and phone in the [shop] part of config.ini.
+
+BILLING DETAILS
+  Typing in the scan box lists items whose name, seller, company, product ID, serial or barcode STARTS with the letters.
+  Click a quantity or a price in the bill to change it (the price change applies to that bill only).
+  The Stock left column shows what remains after this bill; red means below the warning level.
+  Selling below the warning level asks for confirmation. Items with no stock left cannot be sold.

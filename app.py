@@ -25,8 +25,8 @@ GREEN, GOLD = "#0f5c43", "#f2b01e"
 ZOOM = 1.3  # screen size of everything: 1.0 = small, 1.3 = default, 1.5 = large, 1.8 = very large
 STATE = {"low": "#ffe3b0", "out": "#ffc9c4"}
 KEYS = ["billing", "stockin", "stock", "batches", "trans"]
-FIELDS = ["barcode", "name", "category", "supplier", "invoice_no", "batch_code", "serial_no",
-          "weight", "unit", "qty", "buy", "mrp", "sell", "expiry", "reorder"]
+FIELDS = ["barcode", "name", "category", "company", "supplier", "invoice_no", "batch_code", "serial_no",
+          "weight", "unit", "qty", "buy", "mrp", "sell", "expiry", "reorder", "remarks"]
 QSS = f"""
 QMainWindow, QStackedWidget > QWidget {{ background:#f4f7f5; }}
 QFrame#side {{ background:{GREEN}; }}
@@ -139,7 +139,8 @@ class App(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Shop Till")
-        self.bill = {}  # lines of the bill being made: batch id -> [batch row, qty]
+        self.bill = {}  # lines of the bill being made: batch id -> [copy of batch row, qty]
+        self.forced = set()  # lines the seller agreed to sell below the warning level
         for n in range(len(KEYS)):
             QShortcut(QKeySequence(f"F{n + 1}"), self, activated=lambda i=n: self.show_page(i))
         QShortcut(QKeySequence("F9"), self, activated=self.complete_sale)
@@ -211,10 +212,11 @@ class App(QMainWindow):
         self.qty_box.setStyleSheet("font-size:16pt; padding:10px;")
         self.qty_box.setFixedWidth(int(90 * ZOOM))
         self.sugg = QStringListModel()
+        self.sugg_rows = {}
         self.completer = QCompleter(self.sugg, self.scan)
         self.completer.setFilterMode(Qt.MatchContains)
         self.completer.setCaseSensitivity(Qt.CaseInsensitive)
-        self.completer.setCompletionMode(QCompleter.PopupCompletion)
+        self.completer.setCompletionMode(QCompleter.UnfilteredPopupCompletion)
         self.completer.setMaxVisibleItems(8)
         self.completer.activated[str].connect(self.pick_suggestion)
         self.scan.setCompleter(self.completer)
@@ -236,15 +238,19 @@ class App(QMainWindow):
         row.addWidget(self.pay)
         row.addStretch()
         v.addLayout(row)
-        self.bill_table = make_table([t(k) for k in ("item", "batch", "qty", "mrp", "price", "amount")])
-        self.bill_table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
-        self.bill_table.itemChanged.connect(self.qty_edited)
+        self.bill_table = make_table([t(k) for k in ("item", "batch", "qty", "mrp", "price", "amount", "stock_left")])
+        self.bill_table.setEditTriggers(QAbstractItemView.EditKeyPressed)
+        self.bill_table.cellClicked.connect(self.start_edit)  # one tap edits quantity or price
+        self.bill_table.itemChanged.connect(self.cell_edited)
         self.bill_table.horizontalHeader().setStretchLastSection(False)
         self.bill_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         v.addWidget(self.bill_table, 1)
         hint = QLabel(t("hint_qty"))
         hint.setStyleSheet("color:#5b6e66;")
         v.addWidget(hint)
+        self.warn = QLabel()
+        self.warn.setStyleSheet("color:#c0261d; font-weight:700;")
+        v.addWidget(self.warn)
         foot = QHBoxLayout()
         self.saving = QLabel()
         self.saving.setStyleSheet("font-size:12pt;")
@@ -263,32 +269,61 @@ class App(QMainWindow):
         v.addLayout(foot)
         self.draw_bill()
 
+    def read_count(self):
+        count = self.qty_box.text().strip() or "1"
+        self.qty_box.clear()
+        if not count.isdecimal() or int(count) < 1:
+            raise ValueError(t("e_qty"))
+        return int(count)
+
     @safe
     def add_item(self):
         code = self.scan.text().strip()
-        count = self.qty_box.text().strip() or "1"
         self.scan.clear()
-        self.qty_box.clear()
         if not code:
             return
-        if not count.isdecimal() or int(count) < 1:
-            raise ValueError(t("e_qty"))
-        count = int(count)
+        count = self.read_count()
         rows = db.sellable(code)
-        if not rows:  # not a barcode or ID: try the product name
+        if not rows:  # not a barcode or ID: try the start of a name
             rows = db.sellable_by_name(code)
             found = {r["product_id"]: r["name"] for r in rows}
             if len(found) > 1:
                 raise ValueError(t("e_many", "\n".join(f"{p}  {n}" for p, n in list(found.items())[:8])))
+        self.put(rows, count, code)
+
+    def put(self, rows, count, label):
+        """Adds `count` pieces from `rows` (oldest batch first) to the bill."""
         have = lambda b: self.bill[b["id"]][1] if b["id"] in self.bill else 0
         if not rows or sum(b["qty_left"] - have(b) for b in rows) < count:
-            raise ValueError(t("e_nostock", code))
-        for b in rows:  # oldest batch first
+            raise ValueError(t("e_nostock", label))
+        plan = []
+        for b in rows:
             take = min(count, b["qty_left"] - have(b))
             if take > 0:
-                self.bill.setdefault(b["id"], [b, 0])[1] += take
+                plan.append((b, take))
                 count -= take
+        agreed = set()
+        for b, take in plan:  # below the warning level: ask before adding anything
+            left = b["qty_left"] - have(b) - take
+            if left < b["reorder"] and b["id"] not in self.forced:
+                if not self.confirm_low(b["name"], left, b["reorder"]):
+                    return
+                agreed.add(b["id"])
+        self.forced |= agreed
+        for b, take in plan:
+            self.bill.setdefault(b["id"], [dict(b), 0])[1] += take
         self.draw_bill()
+
+    def ask(self, title, text):
+        box = QMessageBox(QMessageBox.Warning, title, text, parent=self)
+        yes = box.addButton(t("yes"), QMessageBox.YesRole)
+        no = box.addButton(t("no"), QMessageBox.NoRole)
+        box.setDefaultButton(no)
+        box.exec()
+        return box.clickedButton() is yes
+
+    def confirm_low(self, name, left, level):
+        return self.ask(t("warn_t"), t("warn_low", name, left, level))
 
     def refresh_suggestions(self):
         text = self.scan.text().strip()
@@ -298,33 +333,63 @@ class App(QMainWindow):
             rows = db.suggest(text)
         except Exception:
             return
-        self.sugg.setStringList([f"{r['product_id']} · {r['name']} · {r['barcode']} · "
-                                 f"{t('left')} {int(r['left_qty'])}" for r in rows])
+        self.sugg_rows = {}
+        for r in rows:
+            parts = [r["product_id"], r["name"], r["company"], r["supplier"], r["batch_code"],
+                     f"S/N {r['serial_no']}" if r["serial_no"] else "", money(r["sell"]),
+                     f"{t('left')} {r['qty_left']}"]
+            self.sugg_rows[" · ".join(p for p in parts if p)] = r
+        self.sugg.setStringList(list(self.sugg_rows))
         if rows and self.scan.hasFocus():
             self.completer.complete()
 
     def pick_suggestion(self, text):
-        self.scan.setText(text.split(" · ")[0])  # the product ID
-        self.add_item()
+        try:
+            row = self.sugg_rows.get(text)
+            self.scan.clear()
+            if row is None:
+                self.scan.setText(text.split(" · ")[0])
+                return self.add_item()
+            self.put([row], self.read_count(), row["name"])
+        except Exception as e:
+            QMessageBox.critical(self, "Shop Till", str(e))
 
-    def qty_edited(self, item):
-        if item.column() != 2:
+    def cell_edited(self, item):
+        if item.column() not in (2, 4):
             return
         try:
             bid = self.bill_table.item(item.row(), 0).data(Qt.UserRole)
-            if not item.text().strip().isdecimal():
-                raise ValueError(t("e_qty"))
-            n = int(item.text())
-            batch = self.bill[bid][0]
-            if n > batch["qty_left"]:
-                raise ValueError(t("e_notenough", batch["name"]))
-            if n:
-                self.bill[bid][1] = n
-            else:
-                del self.bill[bid]
+            line = self.bill[bid]
+            batch = line[0]
+            text = item.text().replace("₹", "").replace(",", "").strip()
+            if item.column() == 2:  # quantity
+                if not text.isdecimal():
+                    raise ValueError(t("e_qty"))
+                n = int(text)
+                if n > batch["qty_left"]:
+                    raise ValueError(t("e_notenough", batch["name"]))
+                left = batch["qty_left"] - n
+                if n > line[1] and left < batch["reorder"] and bid not in self.forced:
+                    if self.confirm_low(batch["name"], left, batch["reorder"]):
+                        self.forced.add(bid)
+                    else:
+                        n = line[1]
+                if n:
+                    line[1] = n
+                else:
+                    del self.bill[bid]
+            else:  # selling price, for this bill only
+                price = num(text)
+                if price > batch["mrp"]:
+                    raise ValueError(t("e_mrp"))
+                batch["sell"] = price
         except Exception as e:
             QTimer.singleShot(0, lambda m=str(e): QMessageBox.critical(self, "Shop Till", m))
         QTimer.singleShot(0, self.redraw_bill)
+
+    def start_edit(self, row, col):
+        if col in (2, 4):
+            self.bill_table.editItem(self.bill_table.item(row, col))
 
     def redraw_bill(self):
         self.draw_bill()
@@ -342,18 +407,26 @@ class App(QMainWindow):
     @safe
     def clear_bill(self):
         self.bill.clear()
+        self.forced.clear()
         self.draw_bill()
 
     def draw_bill(self):
         self.bill_table.blockSignals(True)
         fill(self.bill_table, [(i, (b["name"], b["batch_code"], q, money(b["mrp"]), money(b["sell"]),
-                                    money(b["sell"] * q))) for i, (b, q) in self.bill.items()],
-             right=(2, 3, 4, 5))
-        for r in range(self.bill_table.rowCount()):
-            for c in (0, 1, 3, 4, 5):  # only the quantity can be edited
+                                    money(b["sell"] * q), b["qty_left"] - q)) for i, (b, q) in self.bill.items()],
+             right=(2, 3, 4, 5, 6))
+        low = []
+        for r, (b, q) in enumerate(self.bill.values()):
+            for c in (0, 1, 3, 5, 6):  # only quantity and price can be edited
                 cell = self.bill_table.item(r, c)
                 cell.setFlags(cell.flags() & ~Qt.ItemIsEditable)
+            if b["qty_left"] - q < b["reorder"]:  # warning level: shown in red
+                cell = self.bill_table.item(r, 6)
+                cell.setForeground(QColor("#c0261d"))
+                cell.setBackground(QColor(STATE["out"]))
+                low.append(f"{b['name']} ({b['qty_left'] - q})")
         self.bill_table.blockSignals(False)
+        self.warn.setText(t("warn_line", ", ".join(low)) if low else "")
         mrp = sum((b["mrp"] * q for b, q in self.bill.values()), Decimal(0))
         total = sum((b["sell"] * q for b, q in self.bill.values()), Decimal(0))
         pct = (mrp - total) / mrp * 100 if mrp else 0
@@ -372,6 +445,7 @@ class App(QMainWindow):
         except LookupError as e:
             raise ValueError(t("e_notenough", e.args[0]))
         self.bill.clear()
+        self.forced.clear()
         self.customer.clear()
         self.draw_bill()
         box = QMessageBox(QMessageBox.Question, t("sale_t"), t("sale_ok", number), parent=self)
@@ -439,13 +513,16 @@ class App(QMainWindow):
         self.fields = {}
         for n, key in enumerate(FIELDS):
             r, c = divmod(n, 3)
+            span = 1
+            if key == "remarks":  # one wide box on its own row
+                r, c, span = (len(FIELDS) + 1) // 3, 0, 3
             grid.addWidget(QLabel(t("f_" + key)), r * 2, c)
             if key == "unit":
                 w = QComboBox()
                 w.addItems(["g", "kg", "ml", "L", "pcs"])
             else:
                 w = QLineEdit()
-            grid.addWidget(w, r * 2 + 1, c)
+            grid.addWidget(w, r * 2 + 1, c, 1, span)
             self.fields[key] = w
         self.fields["barcode"].returnPressed.connect(self.prefill)
         self.v.addLayout(grid)
@@ -465,7 +542,7 @@ class App(QMainWindow):
         found = db.query("SELECT * FROM batches WHERE barcode=%s OR product_id=%s ORDER BY id DESC LIMIT 1",
                          (code, code))
         if found:
-            for k in ("name", "category", "supplier", "weight", "unit", "reorder", "buy", "mrp", "sell"):
+            for k in ("name", "category", "company", "supplier", "weight", "unit", "reorder", "buy", "mrp", "sell"):
                 self.set_field(k, found[0][k])
             self.fields["qty"].setFocus()
         else:
@@ -530,8 +607,9 @@ class App(QMainWindow):
     def build_batches(self):
         self.b_search = search_box()
         self.b_search.textChanged.connect(self.load_batches)
-        self.batch_table = make_table([t(k) for k in ("pid", "item", "batch", "serial", "bought_on", "seller",
-                                                      "invoice", "expiry", "bought", "left", "buy", "mrp", "price")])
+        self.batch_table = make_table([t(k) for k in (
+            "pid", "item", "company", "batch", "serial", "bought_on", "seller", "invoice", "expiry",
+            "bought", "left", "buy", "mrp", "price", "remarks")])
         self.batch_table.itemDoubleClicked.connect(self.set_price)
         self.v.addWidget(self.b_search)
         self.v.addWidget(self.batch_table, 1)
@@ -540,10 +618,10 @@ class App(QMainWindow):
     @safe
     def load_batches(self):
         self.batch_rows = {r["id"]: r for r in db.stock(self.b_search.text().strip())}
-        fill(self.batch_table, [(i, (r["product_id"], r["name"], r["batch_code"], r["serial_no"] or "",
-                                     when(r["created"]), r["supplier"] or "", r["invoice_no"] or "",
-                                     r["expiry"] or "", r["qty"], r["qty_left"], money(r["buy"]),
-                                     money(r["mrp"]), money(r["sell"])),
+        fill(self.batch_table, [(i, (r["product_id"], r["name"], r["company"] or "", r["batch_code"],
+                                     r["serial_no"] or "", when(r["created"]), r["supplier"] or "",
+                                     r["invoice_no"] or "", r["expiry"] or "", r["qty"], r["qty_left"],
+                                     money(r["buy"]), money(r["mrp"]), money(r["sell"]), r["remarks"] or ""),
                                  "out" if r["qty_left"] == 0 else "low" if r["qty_left"] < r["reorder"] else "")
                                 for i, r in self.batch_rows.items()])
 

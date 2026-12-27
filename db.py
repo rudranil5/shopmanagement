@@ -61,11 +61,11 @@ def _init():
         cur.execute("""CREATE TABLE IF NOT EXISTS batches(
             id INT AUTO_INCREMENT PRIMARY KEY, product_id VARCHAR(20) NOT NULL,
             barcode VARCHAR(64) NOT NULL, name VARCHAR(150) NOT NULL, category VARCHAR(80),
-            supplier VARCHAR(120), invoice_no VARCHAR(60), batch_code VARCHAR(40) NOT NULL,
+            supplier VARCHAR(120), company VARCHAR(120), invoice_no VARCHAR(60), batch_code VARCHAR(40) NOT NULL,
             serial_no VARCHAR(80), weight DECIMAL(10,3) NULL, unit VARCHAR(10),
             qty INT NOT NULL, qty_left INT NOT NULL, buy DECIMAL(10,2) NOT NULL,
             mrp DECIMAL(10,2) NOT NULL, sell DECIMAL(10,2) NOT NULL, expiry DATE NULL,
-            reorder INT NOT NULL DEFAULT 5, created DATETIME DEFAULT CURRENT_TIMESTAMP,
+            reorder INT NOT NULL DEFAULT 5, remarks VARCHAR(500), created DATETIME DEFAULT CURRENT_TIMESTAMP,
             INDEX(barcode), INDEX(product_id))""")
         cur.execute("""CREATE TABLE IF NOT EXISTS bills(
             id INT AUTO_INCREMENT PRIMARY KEY, created DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -76,6 +76,10 @@ def _init():
             qty INT NOT NULL, buy DECIMAL(10,2), mrp DECIMAL(10,2), sell DECIMAL(10,2),
             FOREIGN KEY(bill_id) REFERENCES bills(id),
             FOREIGN KEY(batch_id) REFERENCES batches(id))""")
+        for col in ("company VARCHAR(120)", "remarks VARCHAR(500)"):  # databases made by an older version
+            cur.execute("SHOW COLUMNS FROM batches LIKE %s", (col.split()[0],))
+            if not cur.fetchone():
+                cur.execute(f"ALTER TABLE batches ADD COLUMN {col} NULL")
 
 
 def query(sql, params=()):
@@ -116,13 +120,14 @@ def sellable(code):
 
 def sellable_by_name(text):
     return query("""SELECT * FROM batches WHERE name LIKE %s AND qty_left>0
-                    AND (expiry IS NULL OR expiry>=CURDATE()) ORDER BY created,id""", (f"%{text}%",))
+                    AND (expiry IS NULL OR expiry>=CURDATE()) ORDER BY created,id""", (f"{text}%",))
 
 
 def stock(text=""):
     like = f"%{text}%"
     return query("""SELECT * FROM batches WHERE name LIKE %s OR barcode LIKE %s OR product_id LIKE %s
-                    OR batch_code LIKE %s OR supplier LIKE %s ORDER BY created DESC""", (like,) * 5)
+                    OR batch_code LIKE %s OR supplier LIKE %s OR company LIKE %s OR serial_no LIKE %s
+                    ORDER BY created DESC""", (like,) * 7)
 
 
 def stock_summary():
@@ -171,11 +176,12 @@ def today():
 
 
 def suggest(text):
-    like = f"%{text}%"
-    return query("""SELECT product_id, MAX(barcode) barcode, MAX(name) name, SUM(qty_left) left_qty
-                    FROM batches WHERE qty_left>0 AND (expiry IS NULL OR expiry>=CURDATE())
-                    AND (name LIKE %s OR product_id LIKE %s OR barcode LIKE %s)
-                    GROUP BY product_id ORDER BY name LIMIT 12""", (like,) * 3)
+    """Batches whose name, seller, company, product ID, serial or barcode STARTS with the text."""
+    like = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    return query("""SELECT * FROM batches WHERE qty_left>0 AND (expiry IS NULL OR expiry>=CURDATE())
+                    AND (name LIKE %s OR supplier LIKE %s OR company LIKE %s OR product_id LIKE %s
+                         OR serial_no LIKE %s OR barcode LIKE %s)
+                    ORDER BY name, created, id LIMIT 15""", (like,) * 6)
 
 
 def get_bill(number):

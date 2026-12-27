@@ -69,12 +69,19 @@ T = {  # key: (English, Bengali)
 
 T.update(yes=("Yes", "হ্যাঁ"), no=("No", "না"))
 T.update(print=("Print bill", "বিল প্রিন্ট করুন"), print_last=("Print last bill", "শেষ বিল প্রিন্ট করুন"),
-         hint_qty=("Double-click a quantity to change it (0 removes the item).",
-                   "পরিমাণ বদলাতে ঘরে দু'বার ক্লিক করুন (0 দিলে পণ্যটি বাদ যাবে)।"),
+         hint_qty=("Click a quantity or a price to change it (quantity 0 removes the item).",
+                   "পরিমাণ বা দাম বদলাতে ঘরে ক্লিক করুন (পরিমাণ 0 দিলে পণ্যটি বাদ যাবে)।"),
          no_bill=("There is no bill to print yet.", "প্রিন্ট করার মতো বিল এখনও নেই।"),
          e_nobill=("Select a sale row first.", "আগে একটি বিক্রির সারি বেছে নিন।"),
          r_no=("Bill No.", "বিল নং"), r_pay=("Payment", "পেমেন্ট"),
          r_thanks=("Thank you. Visit again!", "ধন্যবাদ। আবার আসবেন!"))
+
+T.update(company=("Company", "কোম্পানি"), remarks=("Remarks", "মন্তব্য"), stock_left=("Stock left", "স্টক বাকি"),
+         f_company=("Company / brand", "কোম্পানি / ব্র্যান্ড"), f_remarks=("Remarks (optional)", "মন্তব্য (ঐচ্ছিক)"),
+         warn_t=("Low stock", "স্টক কম"),
+         warn_low=("Only {1} of {0} will be left, below the warning level of {2}.\nStill want to sell?",
+                   "{0} এর মাত্র {1}টি বাকি থাকবে, যা সতর্কতার সীমা {2}-এর নিচে।\nতবুও বিক্রি করবেন?"),
+         warn_line=("Below warning level: {0}", "সতর্কতার সীমার নিচে: {0}"))
 
 
 def t(key, *args):
