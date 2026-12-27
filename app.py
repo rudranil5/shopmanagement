@@ -1,16 +1,18 @@
 """Shop Till (Qt): stock and billing, English and Bengali. Run: python app.py"""
+import configparser
 import csv
 import functools
 import html
 import sys
-import webbrowser
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QFontDatabase, QKeySequence, QPalette, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QFileDialog, QFrame,
+from PySide6.QtCore import Qt, QStringListModel, QTimer
+from PySide6.QtGui import (QColor, QFont, QFontDatabase, QKeySequence, QPalette, QShortcut,
+                           QTextDocument)
+from PySide6.QtPrintSupport import QPrintPreviewDialog, QPrinter
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QCompleter, QFileDialog, QFrame,
                                QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
                                QLineEdit, QMainWindow, QMessageBox, QPushButton, QStackedWidget,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
@@ -57,12 +59,16 @@ def num(text, places="0.01", empty_ok=False):
     return v.quantize(Decimal(places))
 
 
+def plain(d):
+    return format(d.normalize(), "f")  # 100.000 shows as 100
+
+
 def when(dt):
     return f"{dt:%d-%m-%Y %H:%M}"
 
 
 def wt(row):
-    return f"{row['weight']:g} {row['unit']}" if row["weight"] is not None else ""
+    return f"{plain(row['weight'])} {row['unit']}" if row["weight"] is not None else ""
 
 
 def safe(fn):
@@ -88,11 +94,13 @@ def make_table(heads):
     return tb
 
 
-def fill(tb, rows):
+def fill(tb, rows, right=()):
     tb.setRowCount(len(rows))
     for r, (rid, values, *state) in enumerate(rows):
         for c, v in enumerate(values):
             item = QTableWidgetItem(str(v))
+            if c in right:
+                item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             if c == 0:
                 item.setData(Qt.UserRole, rid)
             if state and state[0] in STATE:
@@ -111,6 +119,14 @@ def button(text, slot, name=""):
     if name:
         b.setObjectName(name)
     return b
+
+
+def shop_info():
+    """Shop name, address and phone for the printed bill (the [shop] part of config.ini)."""
+    cfg = configparser.ConfigParser(interpolation=None)
+    cfg.read(db.BASE / "config.ini", encoding="utf-8")
+    s = cfg["shop"] if cfg.has_section("shop") else {}
+    return s.get("name", "Shop Till"), s.get("address", ""), s.get("phone", "")
 
 
 def search_box():
@@ -194,6 +210,19 @@ class App(QMainWindow):
         self.qty_box.setPlaceholderText(t("qty"))
         self.qty_box.setStyleSheet("font-size:16pt; padding:10px;")
         self.qty_box.setFixedWidth(int(90 * ZOOM))
+        self.sugg = QStringListModel()
+        self.completer = QCompleter(self.sugg, self.scan)
+        self.completer.setFilterMode(Qt.MatchContains)
+        self.completer.setCaseSensitivity(Qt.CaseInsensitive)
+        self.completer.setCompletionMode(QCompleter.PopupCompletion)
+        self.completer.setMaxVisibleItems(8)
+        self.completer.activated[str].connect(self.pick_suggestion)
+        self.scan.setCompleter(self.completer)
+        self.sugg_timer = QTimer(self)
+        self.sugg_timer.setSingleShot(True)
+        self.sugg_timer.setInterval(150)
+        self.sugg_timer.timeout.connect(self.refresh_suggestions)
+        self.scan.textChanged.connect(lambda _text: self.sugg_timer.start())
         top.addWidget(self.scan, 1)
         top.addWidget(self.qty_box)
         v.addLayout(top)
@@ -208,10 +237,18 @@ class App(QMainWindow):
         row.addStretch()
         v.addLayout(row)
         self.bill_table = make_table([t(k) for k in ("item", "batch", "qty", "mrp", "price", "amount")])
+        self.bill_table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
+        self.bill_table.itemChanged.connect(self.qty_edited)
+        self.bill_table.horizontalHeader().setStretchLastSection(False)
+        self.bill_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         v.addWidget(self.bill_table, 1)
+        hint = QLabel(t("hint_qty"))
+        hint.setStyleSheet("color:#5b6e66;")
+        v.addWidget(hint)
         foot = QHBoxLayout()
         self.saving = QLabel()
         self.saving.setStyleSheet("font-size:12pt;")
+        self.saving.setMinimumWidth(int(260 * ZOOM))
         self.payable = QLabel()
         self.payable.setStyleSheet("font-size:28pt; font-weight:700;")
         self.payable.setMinimumWidth(int(210 * ZOOM))
@@ -221,6 +258,7 @@ class App(QMainWindow):
         foot.addWidget(self.payable)
         foot.addWidget(button(t("remove"), self.remove_one))
         foot.addWidget(button(t("clear"), self.clear_bill))
+        foot.addWidget(button(t("print_last"), self.print_last))
         foot.addWidget(button(t("complete"), self.complete_sale, "gold"))
         v.addLayout(foot)
         self.draw_bill()
@@ -252,6 +290,46 @@ class App(QMainWindow):
                 count -= take
         self.draw_bill()
 
+    def refresh_suggestions(self):
+        text = self.scan.text().strip()
+        if not text or " · " in text:  # empty, or the popup is previewing a choice
+            return
+        try:
+            rows = db.suggest(text)
+        except Exception:
+            return
+        self.sugg.setStringList([f"{r['product_id']} · {r['name']} · {r['barcode']} · "
+                                 f"{t('left')} {int(r['left_qty'])}" for r in rows])
+        if rows and self.scan.hasFocus():
+            self.completer.complete()
+
+    def pick_suggestion(self, text):
+        self.scan.setText(text.split(" · ")[0])  # the product ID
+        self.add_item()
+
+    def qty_edited(self, item):
+        if item.column() != 2:
+            return
+        try:
+            bid = self.bill_table.item(item.row(), 0).data(Qt.UserRole)
+            if not item.text().strip().isdecimal():
+                raise ValueError(t("e_qty"))
+            n = int(item.text())
+            batch = self.bill[bid][0]
+            if n > batch["qty_left"]:
+                raise ValueError(t("e_notenough", batch["name"]))
+            if n:
+                self.bill[bid][1] = n
+            else:
+                del self.bill[bid]
+        except Exception as e:
+            QTimer.singleShot(0, lambda m=str(e): QMessageBox.critical(self, "Shop Till", m))
+        QTimer.singleShot(0, self.redraw_bill)
+
+    def redraw_bill(self):
+        self.draw_bill()
+        self.scan.setFocus()
+
     @safe
     def remove_one(self):
         bid = picked(self.bill_table)
@@ -267,8 +345,15 @@ class App(QMainWindow):
         self.draw_bill()
 
     def draw_bill(self):
+        self.bill_table.blockSignals(True)
         fill(self.bill_table, [(i, (b["name"], b["batch_code"], q, money(b["mrp"]), money(b["sell"]),
-                                    money(b["sell"] * q))) for i, (b, q) in self.bill.items()])
+                                    money(b["sell"] * q))) for i, (b, q) in self.bill.items()],
+             right=(2, 3, 4, 5))
+        for r in range(self.bill_table.rowCount()):
+            for c in (0, 1, 3, 4, 5):  # only the quantity can be edited
+                cell = self.bill_table.item(r, c)
+                cell.setFlags(cell.flags() & ~Qt.ItemIsEditable)
+        self.bill_table.blockSignals(False)
         mrp = sum((b["mrp"] * q for b, q in self.bill.values()), Decimal(0))
         total = sum((b["sell"] * q for b, q in self.bill.values()), Decimal(0))
         pct = (mrp - total) / mrp * 100 if mrp else 0
@@ -294,25 +379,58 @@ class App(QMainWindow):
         box.addButton(t("no"), QMessageBox.NoRole)
         box.exec()
         if box.clickedButton() is yes:
-            self.receipt(number, lines, customer)
+            self.print_bill(number)
         self.scan.setFocus()
 
-    def receipt(self, number, lines, customer):
-        rows = "".join(f"<tr><td>{html.escape(b['name'])}</td><td>{q}</td><td>{money(b['mrp'])}</td>"
-                       f"<td>{money(b['sell'])}</td><td>{money(b['sell'] * q)}</td></tr>" for b, q in lines)
-        total = sum(b["sell"] * q for b, q in lines)
-        saved = sum(b["mrp"] * q for b, q in lines) - total
-        who = f"<p>{t('r_cust')}: {html.escape(customer)}</p>" if customer else ""
-        folder = Path.home() / "ShopTillReceipts"
-        folder.mkdir(exist_ok=True)
-        path = folder / f"bill_{number}.html"
-        path.write_text(
-            f"<meta charset='utf-8'><body style='font-family:sans-serif'><h2>{t('r_bill')} {number}</h2>"
-            f"<p>{when(datetime.now())}</p>{who}<table cellpadding='4'><tr>"
-            + "".join(f"<th>{t(k)}</th>" for k in ("item", "qty", "mrp", "price", "amount"))
-            + f"</tr>{rows}</table><h3>{t('r_total')} {money(total)}<br>{t('r_saved')} {money(saved)}</h3>",
-            encoding="utf-8")
-        webbrowser.open(path.as_uri())
+    def receipt_html(self, bill, items):
+        name, address, phone = shop_info()
+        esc = html.escape
+        rows = ""
+        for n, i in enumerate(items, 1):
+            size = f" {plain(i['weight'])}{i['unit']}" if i["weight"] is not None else ""
+            rows += (f"<tr><td>{n}</td><td>{esc(i['name'] + size)}</td><td align='center'>{i['qty']}</td>"
+                     f"<td align='right'>{money(i['mrp'])}</td><td align='right'>{money(i['sell'])}</td>"
+                     f"<td align='right'>{money(i['sell'] * i['qty'])}</td></tr>")
+        heads = "".join(f"<th align='{al}'>{t(k) if k else '#'}</th>" for k, al in (
+            ("", "left"), ("item", "left"), ("qty", "center"), ("mrp", "right"), ("price", "right"), ("amount", "right")))
+        mrp, total = bill["mrp_total"], bill["total"]
+        saved = mrp - total
+        pct = saved / mrp * 100 if mrp else 0
+        who = f"{t('r_cust')}: {esc(bill['customer'])}" if bill["customer"] else ""
+        mode = t(bill["pay_mode"]) if bill["pay_mode"] in ("Cash", "Card", "UPI") else ""
+        return f"""
+<h2 align='center' style='margin:0'>{esc(name)}</h2>
+<p align='center' style='margin:0'>{esc(address)}<br>{esc(phone)}</p><hr>
+<table width='100%'><tr><td>{t('r_no')} <b>{bill['id']}</b></td><td align='right'>{when(bill['created'])}</td></tr>
+<tr><td>{who}</td><td align='right'>{t('r_pay')}: {mode}</td></tr></table><hr>
+<table width='100%' cellspacing='0' cellpadding='3'><tr bgcolor='#e6e6e6'>{heads}</tr>{rows}</table><hr>
+<table width='100%' cellpadding='2'>
+<tr><td align='right'>{t('mrp_total')}</td><td align='right' width='28%'>{money(mrp)}</td></tr>
+<tr><td align='right'>{t('discount')} ({pct:.1f}%)</td><td align='right'>- {money(saved)}</td></tr>
+<tr><td align='right'><b>{t('r_total')}</b></td><td align='right'><b style='font-size:13pt'>{money(total)}</b></td></tr>
+</table><hr><p align='center'>{t('r_saved')} {money(saved)}<br>{t('r_thanks')}</p>"""
+
+    def print_bill(self, number):
+        bill, items = db.get_bill(number)
+        if not bill:
+            raise ValueError(t("no_bill"))
+        doc = QTextDocument()
+        font = QFont()
+        font.setPointSize(9)
+        doc.setDefaultFont(font)
+        doc.setHtml(self.receipt_html(bill, items))
+        printer = QPrinter(QPrinter.HighResolution)
+        preview = QPrintPreviewDialog(printer, self)  # has a Print button and a printer chooser
+        preview.paintRequested.connect(doc.print_)
+        preview.resize(900, 700)
+        preview.exec()
+
+    @safe
+    def print_last(self):
+        number = db.last_bill_number()
+        if not number:
+            raise ValueError(t("no_bill"))
+        self.print_bill(number)
 
     # ---------- Stock in ----------
     def build_stock_in(self):
@@ -339,7 +457,7 @@ class App(QMainWindow):
         if key == "unit":
             w.setCurrentText(value or "g")
         else:
-            w.setText("" if value is None else f"{value:g}" if isinstance(value, Decimal) else str(value))
+            w.setText("" if value is None else plain(value) if isinstance(value, Decimal) else str(value))
 
     @safe
     def prefill(self):
@@ -460,6 +578,7 @@ class App(QMainWindow):
         top = QHBoxLayout()
         top.addWidget(self.filter)
         top.addStretch()
+        top.addWidget(button(t("print"), self.print_selected))
         top.addWidget(button(t("export"), self.export))
         self.v.addWidget(self.t_summary)
         self.v.addLayout(top)
@@ -475,6 +594,13 @@ class App(QMainWindow):
                                      r["name"], r["qty"], money(r["price"]), money(r["amount"]),
                                      "" if r["profit"] is None else money(r["profit"])))
                                 for n, r in enumerate(self.trans_rows)])
+
+    @safe
+    def print_selected(self):
+        n = picked(self.trans_table)
+        if n is None or self.trans_rows[n]["kind"] != "out":
+            raise ValueError(t("e_nobill"))
+        self.print_bill(int(self.trans_rows[n]["ref"].lstrip("#")))
 
     @safe
     def export(self):

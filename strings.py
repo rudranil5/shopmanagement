@@ -59,7 +59,7 @@ T = {  # key: (English, Bengali)
     "saved": ("Saved", "সংরক্ষিত"),
     "added": ("{0} × {1} added.\nProduct ID: {2}", "{0} × {1} যোগ হয়েছে।\nপ্রোডাক্ট আইডি: {2}"),
     "sale_t": ("Sale saved", "বিক্রি সম্পন্ন"),
-    "sale_ok": ("Bill {0} saved. Open the receipt to print?", "বিল {0} সংরক্ষিত হয়েছে। রসিদ খুলবেন?"),
+    "sale_ok": ("Bill {0} saved. Print the bill now?", "বিল {0} সংরক্ষিত হয়েছে। এখন প্রিন্ট করবেন?"),
     "r_bill": ("Bill", "বিল"), "r_total": ("Total", "মোট"), "r_saved": ("You saved", "আপনি সাশ্রয় করেছেন"),
     "r_cust": ("Customer", "ক্রেতা"),
     "dberr": ("Cannot open the database", "ডাটাবেস খোলা যায়নি"),
@@ -68,6 +68,13 @@ T = {  # key: (English, Bengali)
 }
 
 T.update(yes=("Yes", "হ্যাঁ"), no=("No", "না"))
+T.update(print=("Print bill", "বিল প্রিন্ট করুন"), print_last=("Print last bill", "শেষ বিল প্রিন্ট করুন"),
+         hint_qty=("Double-click a quantity to change it (0 removes the item).",
+                   "পরিমাণ বদলাতে ঘরে দু'বার ক্লিক করুন (0 দিলে পণ্যটি বাদ যাবে)।"),
+         no_bill=("There is no bill to print yet.", "প্রিন্ট করার মতো বিল এখনও নেই।"),
+         e_nobill=("Select a sale row first.", "আগে একটি বিক্রির সারি বেছে নিন।"),
+         r_no=("Bill No.", "বিল নং"), r_pay=("Payment", "পেমেন্ট"),
+         r_thanks=("Thank you. Visit again!", "ধন্যবাদ। আবার আসবেন!"))
 
 
 def t(key, *args):

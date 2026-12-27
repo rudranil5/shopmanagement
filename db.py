@@ -168,3 +168,22 @@ def today():
                     COALESCE(SUM((s.sell-s.buy)*s.qty),0) AS profit
                     FROM sale_items s JOIN bills ON bills.id=s.bill_id
                     WHERE DATE(bills.created)=CURDATE()""")[0]
+
+
+def suggest(text):
+    like = f"%{text}%"
+    return query("""SELECT product_id, MAX(barcode) barcode, MAX(name) name, SUM(qty_left) left_qty
+                    FROM batches WHERE qty_left>0 AND (expiry IS NULL OR expiry>=CURDATE())
+                    AND (name LIKE %s OR product_id LIKE %s OR barcode LIKE %s)
+                    GROUP BY product_id ORDER BY name LIMIT 12""", (like,) * 3)
+
+
+def get_bill(number):
+    bill = query("SELECT * FROM bills WHERE id=%s", (number,))
+    items = query("""SELECT b.name, b.weight, b.unit, s.qty, s.mrp, s.sell FROM sale_items s
+                     JOIN batches b ON b.id=s.batch_id WHERE s.bill_id=%s ORDER BY s.id""", (number,))
+    return (bill[0] if bill else None), items
+
+
+def last_bill_number():
+    return query("SELECT MAX(id) AS n FROM bills")[0]["n"]
