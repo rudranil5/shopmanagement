@@ -74,3 +74,31 @@ BILLING DETAILS
   Click a quantity or a price in the bill to change it (the price change applies to that bill only).
   The Stock left column shows what remains after this bill; red means below the warning level.
   Selling below the warning level asks for confirmation. Items with no stock left cannot be sold.
+
+DATABASE LAYOUT (tables the app creates by itself)
+  products    one row per item; PRIMARY KEY product_id (automatic, shown as P00001, P00002 ...);
+              barcode (optional, unique), name, category, company, weight, unit, warning level
+  batches     one row per purchase, linked to its product by product_id: seller, bill no., batch number,
+              serial, quantity bought and left, buying price, MRP, selling price, expiry, remarks, date and time
+  bills, sale_items   every sale, with the prices actually charged
+  batch_view  a read-only view joining products and batches (used by the app; you can use it for reports)
+  If your database was made by an earlier version, it is converted automatically on the next start.
+  A copy of the old table is kept as batches_backup. Delete it later with: DROP TABLE batches_backup;
+
+STOCK IN
+  New item: fill the details; the Product ID is created when you save.
+  Existing item: type a barcode, product ID or name, pick the item from the list; its details fill in
+  and lock. Enter the quantity and the new batch details, then save.
+
+BILLING (updated)
+  Typing lists one entry per product (not per batch). Typing a serial number lists that exact batch.
+  Choose with the mouse or Enter: one piece is added and the cursor jumps into that line's yellow Qty box.
+  Type the number and press Enter, or use the arrows. The yellow Price box changes the price for this bill only.
+  An exact barcode or product ID that stays typed for a moment is chosen by itself.
+  A scanner (barcode then Enter) adds one piece and stays ready for the next scan; change Qty afterwards if needed.
+
+CSV
+  Current stock and Batches tabs: Export saves what is shown as a CSV file.
+  Stock in: CSV template saves a sample file; Import CSV adds many purchases at once. All rows are checked first;
+  if any row is wrong nothing is imported and the wrong rows are listed. Rows whose product_id, barcode (or name
+  and company) match an existing item are added to it; others create new items.

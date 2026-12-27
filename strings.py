@@ -19,7 +19,7 @@ T = {  # key: (English, Bengali)
     "mrp_total": ("MRP total", "মোট এমআরপি"), "discount": ("Discount", "ছাড়"),
     "complete": ("Complete sale  F9", "বিক্রি সম্পন্ন করুন  F9"), "clear": ("Clear bill", "বিল মুছুন"),
     "remove": ("Remove one", "একটি বাদ দিন"),
-    "f_barcode": ("Barcode (scan; blank = generate)", "বারকোড (স্ক্যান করুন; ফাঁকা = নিজে তৈরি)"),
+    "f_barcode": ("Barcode (scan it; optional)", "বারকোড (স্ক্যান করুন; ঐচ্ছিক)"),
     "f_name": ("Product name", "পণ্যের নাম"), "f_category": ("Category", "ক্যাটেগরি"),
     "f_supplier": ("Seller name", "বিক্রেতার নাম"), "f_invoice_no": ("Seller bill no.", "বিক্রেতার বিল নং"),
     "f_batch_code": ("Batch number (blank = automatic)", "ব্যাচ নম্বর (ফাঁকা = স্বয়ংক্রিয়)"),
@@ -69,8 +69,8 @@ T = {  # key: (English, Bengali)
 
 T.update(yes=("Yes", "হ্যাঁ"), no=("No", "না"))
 T.update(print=("Print bill", "বিল প্রিন্ট করুন"), print_last=("Print last bill", "শেষ বিল প্রিন্ট করুন"),
-         hint_qty=("Click a quantity or a price to change it (quantity 0 removes the item).",
-                   "পরিমাণ বা দাম বদলাতে ঘরে ক্লিক করুন (পরিমাণ 0 দিলে পণ্যটি বাদ যাবে)।"),
+         hint_qty=("Change the yellow Qty and Price boxes with the arrows or by typing (Qty 0 removes the item).",
+                   "হলুদ পরিমাণ ও দামের ঘর তীর চিহ্ন দিয়ে বা লিখে বদলান (পরিমাণ 0 দিলে পণ্যটি বাদ যাবে)।"),
          no_bill=("There is no bill to print yet.", "প্রিন্ট করার মতো বিল এখনও নেই।"),
          e_nobill=("Select a sale row first.", "আগে একটি বিক্রির সারি বেছে নিন।"),
          r_no=("Bill No.", "বিল নং"), r_pay=("Payment", "পেমেন্ট"),
@@ -82,6 +82,32 @@ T.update(company=("Company", "কোম্পানি"), remarks=("Remarks", "�
          warn_low=("Only {1} of {0} will be left, below the warning level of {2}.\nStill want to sell?",
                    "{0} এর মাত্র {1}টি বাকি থাকবে, যা সতর্কতার সীমা {2}-এর নিচে।\nতবুও বিক্রি করবেন?"),
          warn_line=("Below warning level: {0}", "সতর্কতার সীমার নিচে: {0}"))
+
+T.update(mode_new=("New item", "নতুন পণ্য"), mode_old=("Existing item", "আগের পণ্য"),
+         hint_new=("New item: fill in the details. A Product ID is created when you save.",
+                   "নতুন পণ্য: তথ্য লিখুন। সংরক্ষণ করলে প্রোডাক্ট আইডি নিজে থেকে তৈরি হবে।"),
+         hint_old=("Existing item: type a barcode, product ID or name and pick the item from the list. "
+                   "Its details fill in automatically.",
+                   "আগের পণ্য: বারকোড, প্রোডাক্ট আইডি বা নাম লিখে তালিকা থেকে পণ্যটি বেছে নিন। বাকি তথ্য নিজে থেকেই ভরে যাবে।"),
+         pid_is=("Product ID: {0}", "প্রোডাক্ট আইডি: {0}"),
+         e_pick=("Pick the item from the list that appears while you type its barcode or name.",
+                 "বারকোড বা নাম লেখার সময় যে তালিকা আসে, সেখান থেকে পণ্যটি বেছে নিন।"),
+         e_dupe=("This barcode already belongs to {0} {1}. Use Existing item to add stock to it.",
+                 "এই বারকোড আগে থেকেই {0} {1} এর। স্টক যোগ করতে 'আগের পণ্য' বেছে নিন।"),
+         e_none=("No existing item matches that barcode or product ID.",
+                 "এই বারকোড বা প্রোডাক্ট আইডি দিয়ে কোনো পণ্য পাওয়া যায়নি।"),
+         clear_form=("Clear form", "ফর্ম মুছুন"))
+
+T.update(barcode=("Barcode", "বারকোড"), import_csv=("Import CSV", "CSV ইমপোর্ট"),
+         template_csv=("CSV template", "CSV টেমপ্লেট"),
+         warn_same_t=("Item already exists", "পণ্যটি আগে থেকেই আছে"),
+         warn_same=("{0} is already an item with the same name and company.\nAdd this stock to it instead of creating a new item?",
+                    "একই নাম ও কোম্পানির পণ্য {0} আগে থেকেই আছে।\nনতুন পণ্য না বানিয়ে এই স্টক সেটির সাথে যোগ করবেন?"),
+         imp_ok=("{0} rows imported, {1} new items created.", "{0}টি সারি ইমপোর্ট হয়েছে, নতুন পণ্য তৈরি হয়েছে {1}টি।"),
+         imp_bad=("Nothing was imported. Please fix these rows and try again:\n{0}",
+                  "কিছুই ইমপোর্ট হয়নি। এই সারিগুলো ঠিক করে আবার চেষ্টা করুন:\n{0}"),
+         imp_row=("Row {0}: {1}", "সারি {0}: {1}"), imp_empty=("The file has no rows.", "ফাইলে কোনো সারি নেই।"),
+         e_pid=("Product ID {0} does not exist.", "প্রোডাক্ট আইডি {0} পাওয়া যায়নি।"))
 
 
 def t(key, *args):
