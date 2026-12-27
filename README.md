@@ -29,7 +29,7 @@ STEP 4  Install Python 3, tick "Add Python to PATH". In this folder run:
         If you ran an earlier version, set a new database name in config.ini.
 
 LINUX (Ubuntu)
-  sudo apt install python3-venv mariadb-server fonts-noto libxcb-cursor0
+  sudo apt install python3-venv mariadb-server libxcb-cursor0
   sudo mariadb      (then run the lines from step 2)
   python3 -m venv venv && venv/bin/pip install -r requirements.txt && venv/bin/python app.py
 
@@ -40,7 +40,8 @@ IF THE APP SAYS IT CANNOT OPEN THE DATABASE (the message shows the error number)
   Anything else: send the full message to your developer.
 
 MAKE THE .EXE (Windows)
-  pyinstaller --noconsole --name ShopTill app.py
+  pyinstaller --noconsole --name ShopTill --add-data "fonts;fonts" app.py
+  (on Linux write "fonts:fonts" instead of "fonts;fonts")
   copy config.ini dist\ShopTill\
   Copy the dist\ShopTill folder to the shop computer. Python is not needed there,
   but the database server must be installed and steps 1 to 3 done.
@@ -57,7 +58,7 @@ KEYS
   F1 Billing, F2 Stock in, F3 Current stock, F4 Batches and prices, F5 Transactions, F9 Complete sale
   Language button (bottom left) switches English and Bengali.
   Screen size: change ZOOM near the top of app.py (1.0 small, 1.3 default, 1.5 large).
-  Bengali needs a Bengali font: built into Windows 8 and newer; on Linux install fonts-noto.
+  A Bengali font is bundled in the fonts folder, so keep that folder with the app.
 
 BILLING
   The seller scans an item, or types its barcode, product ID or name and presses Enter.

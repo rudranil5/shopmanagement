@@ -9,7 +9,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QFontDatabase, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QFileDialog, QFrame,
                                QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
                                QLineEdit, QMainWindow, QMessageBox, QPushButton, QStackedWidget,
@@ -150,7 +150,7 @@ class App(QMainWindow):
             self.nav.append(b)
             sl.addWidget(b)
         sl.addStretch()
-        sl.addWidget(button("বাংলা" if strings.LANG == 0 else "English",
+        sl.addWidget(button("বাংলা  (Bengali)" if strings.LANG == 0 else "English",
                             lambda: QTimer.singleShot(0, self.toggle_lang), "gold"))
         self.stack = QStackedWidget()
         for key, build in zip(KEYS, (self.build_billing, self.build_stock_in, self.build_stock,
@@ -488,6 +488,18 @@ class App(QMainWindow):
 
 def main():
     app = QApplication(sys.argv)
+    app.setStyle("Fusion")  # same look everywhere, whatever the system theme
+    palette = QPalette()
+    for role, color in ((QPalette.Window, "#f4f7f5"), (QPalette.WindowText, "#10261e"),
+                        (QPalette.Base, "#ffffff"), (QPalette.AlternateBase, "#eef4f1"),
+                        (QPalette.Text, "#10261e"), (QPalette.Button, "#ffffff"),
+                        (QPalette.ButtonText, "#10261e"), (QPalette.Highlight, GREEN),
+                        (QPalette.HighlightedText, "#ffffff"), (QPalette.PlaceholderText, "#6b7d75"),
+                        (QPalette.ToolTipBase, "#ffffff"), (QPalette.ToolTipText, "#10261e")):
+        palette.setColor(role, QColor(color))
+    app.setPalette(palette)
+    for ttf in (Path(getattr(sys, "_MEIPASS", db.BASE)) / "fonts").glob("*.ttf"):
+        QFontDatabase.addApplicationFont(str(ttf))  # bundled Bengali font
     font = app.font()
     font.setPointSizeF(10 * ZOOM)
     app.setFont(font)
