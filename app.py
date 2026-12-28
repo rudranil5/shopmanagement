@@ -22,6 +22,8 @@ import db
 import strings
 from strings import t
 
+
+
 GREEN, GOLD = "#0f5c43", "#f2b01e"
 ZOOM = 1.3  # screen size of everything: 1.0 = small, 1.3 = default, 1.5 = large, 1.8 = very large
 STATE = {"low": "#ffe3b0", "out": "#ffc9c4"}
@@ -130,12 +132,17 @@ def button(text, slot, name=""):
 
 
 def shop_info():
-    """Shop name, address and phone for the printed bill (the [shop] part of config.ini)."""
+    """Shop name, address and phone for printed bills."""
     cfg = configparser.ConfigParser(interpolation=None)
-    cfg.read(db.BASE / "config.ini", encoding="utf-8")
-    s = cfg["shop"] if cfg.has_section("shop") else {}
-    return s.get("name", "Shop Till"), s.get("address", ""), s.get("phone", "")
+    cfg.read(db.CONFIG_FILE, encoding="utf-8")
 
+    s = cfg["shop"] if cfg.has_section("shop") else {}
+
+    return (
+        s.get("name", "Shop Till"),
+        s.get("address", ""),
+        s.get("phone", "")
+    )
 
 def csv_value(text):
     """Spreadsheet-friendly cell: money without symbols, and nothing that starts a formula."""

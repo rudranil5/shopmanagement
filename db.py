@@ -10,14 +10,44 @@ import pymysql.cursors
 BASE = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 
 
+import os
+import shutil
+
+APP_DATA = Path(os.environ.get("APPDATA", Path.home())) / "ShopTill"
+APP_DATA.mkdir(parents=True, exist_ok=True)
+
+CONFIG_FILE = APP_DATA / "config.ini"
+
+# Copy default config on first launch
+if not CONFIG_FILE.exists():
+    resource_dir = Path(
+        getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)
+    )
+    default_config = resource_dir / "config.ini"
+
+    if not default_config.exists():
+        raise FileNotFoundError("Default config.ini is missing.")
+
+    shutil.copy2(default_config, CONFIG_FILE)
+
+
+
 def settings():
     cfg = configparser.ConfigParser(interpolation=None)
-    if not cfg.read(BASE / "config.ini", encoding="utf-8"):
-        raise RuntimeError("config.ini was not found next to the program.")
-    s = cfg["mysql"]
-    return dict(host=s["host"], port=s.getint("port"), user=s["user"], password=s["password"],
-                charset="utf8mb4", cursorclass=pymysql.cursors.DictCursor), s["database"]
 
+    if not cfg.read(CONFIG_FILE, encoding="utf-8"):
+        raise RuntimeError("config.ini was not found.")
+
+    s = cfg["mysql"]
+
+    return dict(
+        host=s["host"],
+        port=s.getint("port"),
+        user=s["user"],
+        password=s["password"],
+        charset="utf8mb4",
+        cursorclass=pymysql.cursors.DictCursor
+    ), s["database"]
 
 @contextmanager
 def session(use_db=True):
