@@ -1,54 +1,117 @@
-
-name: Build ShopTill for Linux (Kali)
+name: Build ShopTill for Kali Linux
 
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [main]
+    paths:
+      - '**.py'
+      - 'requirements.txt'
+      - 'config.ini'
+      - 'assets/**'
+      - 'fonts/**'
+      - '.github/workflows/build-kali.yml'
+  pull_request:
+    paths:
+      - '**.py'
+      - 'requirements.txt'
+      - 'config.ini'
+      - 'assets/**'
+      - 'fonts/**'
+      - '.github/workflows/build-kali.yml'
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUNBUFFERED: '1'
 
 jobs:
-  build:
+  build-linux:
+    name: Build Linux executable
     runs-on: ubuntu-22.04
-
     steps:
-      - name: Checkout repository
+      - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Setup Python
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: '3.11'
+          cache: pip
 
-      - name: Install system dependencies
+      - name: Install Linux system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            libxcb-cursor0 \
-            libegl1 \
-            libxkbcommon-x11-0 \
-            libdbus-1-3 \
-            libgl1
+            libgl1 libegl1 libxkbcommon-x11-0 libxcb-cursor0 \
+            libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-xinerama0 \
+            libxcb-xkb1 libx11-xcb1
 
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install pyinstaller
+          python -m pip install -r requirements.txt
 
-      - name: Build ShopTill
+      - name: Check required project files
         run: |
-          pyinstaller --clean --noconfirm --noconsole --onedir \
-            --name MyShop \
-            --add-data "fonts:fonts" \
-            app.py
+          test -f app.py
+          test -f config.ini
+          test -d assets
+          test -f assets/ShopTill-loading.gif
 
-      - name: Include default configuration
+      - name: Normalize logo and icon filenames if needed
         run: |
-          cp config.ini dist/ShopTill/config.ini
+          python -m pip install Pillow
+          python - <<'PY'
+          from pathlib import Path
+          from PIL import Image
 
-      - name: Upload Linux application
+          assets = Path('assets')
+          ico = assets / 'ShopTill.ico'
+          if not ico.exists():
+              for candidate in ('MyShop.ico', 'MyShop(1).ico'):
+                  source = assets / candidate
+                  if source.exists():
+                      source.replace(ico)
+                      break
+
+          png = assets / 'ShopTill.png'
+          if not png.exists():
+              for candidate in ('ShopTill.webp', 'MyShop.webp'):
+                  source = assets / candidate
+                  if source.exists():
+                      with Image.open(source) as image:
+                          image.convert('RGBA').save(png, format='PNG')
+                      break
+
+          if not ico.exists():
+              raise SystemExit('Missing assets/ShopTill.ico (or MyShop.ico)')
+          if not png.exists():
+              raise SystemExit('Missing assets/ShopTill.png (or ShopTill.webp)')
+          PY
+
+      - name: Build ShopTill with PyInstaller
+        shell: bash
+        run: |
+          args=(--noconfirm --clean --windowed --onedir --name ShopTill)
+          args+=(--icon assets/ShopTill.ico)
+          args+=(--add-data 'assets:assets')
+          args+=(--add-data 'config.ini:.')
+          if [ -d fonts ]; then
+            args+=(--add-data 'fonts:fonts')
+          fi
+          python -m PyInstaller "${args[@]}" app.py
+
+      - name: Package Linux build
+        run: |
+          tar -czf ShopTill-Kali-Linux.tar.gz -C dist ShopTill
+
+      - name: Upload Linux build
         uses: actions/upload-artifact@v4
         with:
           name: ShopTill-Kali-Linux
-          path: dist/ShopTill/
+          path: ShopTill-Kali-Linux.tar.gz
+          if-no-files-found: error
+          retention-days: 14
