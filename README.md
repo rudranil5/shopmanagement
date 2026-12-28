@@ -14,10 +14,13 @@ STEP 1  Install MariaDB (or MySQL) and note the root password you choose.
 STEP 2  Open "MariaDB Command Prompt" (Start menu) or "MySQL Command Line Client", log in as root
         and run these lines, using your own password in place of change-me:
 
-  CREATE USER 'shop'@'localhost' IDENTIFIED BY 'change-me';
-  CREATE USER 'shop'@'127.0.0.1' IDENTIFIED BY 'change-me';
-  GRANT ALL PRIVILEGES ON shopdb.* TO 'shop'@'localhost';
-  GRANT ALL PRIVILEGES ON shopdb.* TO 'shop'@'127.0.0.1';
+  CREATE DATABASE shopdb CHARACTER SET utf8mb4;
+  CREATE USER 'shop'@'localhost' IDENTIFIED BY 'use-a-unique-long-password';
+  CREATE USER 'shop'@'127.0.0.1' IDENTIFIED BY 'use-a-unique-long-password';
+  GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, CREATE VIEW, SHOW VIEW
+    ON shopdb.* TO 'shop'@'localhost';
+  GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, CREATE VIEW, SHOW VIEW
+    ON shopdb.* TO 'shop'@'127.0.0.1';
   FLUSH PRIVILEGES;
 
 STEP 3  Open config.ini and put the same password. Leave host = 127.0.0.1 and port = 3306
@@ -51,8 +54,9 @@ MORE THAN ONE COUNTER
   config.ini to that computer's address and create the 'shop' user for those addresses.
 
 BACKUP (do this often)
-  mysqldump -u shop -p --no-tablespaces --result-file=backup.sql shopdb
-  (MariaDB may name it mariadb-dump)
+  Use the administrator-only Backup database button in ShopTill. It creates an
+  encrypted .stbak file. Choose any backup encryption password and keep it separately; it cannot be recovered.
+  Restore using the administrator-only Restore database button. Make a fresh backup first.
 
 KEYS
   F1 Billing, F2 Stock in, F3 Current stock, F4 Batches and prices, F5 Transactions, F9 Complete sale
@@ -102,3 +106,39 @@ CSV
   Stock in: CSV template saves a sample file; Import CSV adds many purchases at once. All rows are checked first;
   if any row is wrong nothing is imported and the wrong rows are listed. Rows whose product_id, barcode (or name
   and company) match an existing item are added to it; others create new items.
+
+
+SECURITY AND ACCOUNTS
+  On first launch, create the first administrator account. There is no default password.
+  Administrators can create employee accounts, reset passwords, enable/disable accounts,
+  view the audit log, and make/restore encrypted manual database backups. All users can
+  change their own password and log out. Employees can bill, view
+  stock and transaction history, but cannot use stock-in or batch/price management.
+  Passwords are stored as salted PBKDF2-HMAC-SHA256 hashes, not plaintext. There is no
+  minimum-length or character-complexity rule: users may choose any password.
+  The active config file is %APPDATA%\ShopTill\config.ini on Windows, or
+  ~/ShopTill/config.ini on Linux. Keep its permissions restricted; it contains the DB password.
+  Backups contain sensitive business data. Store them encrypted and restrict access.
+  The audit log is an application-level record, not tamper-proof against a database administrator.
+  Do not expose the MySQL/MariaDB server to the public internet.
+
+
+## Recent interface and diagnostics updates
+- The sign-in screen lets staff select an active account from a dropdown.
+- First administrator setup explains that usernames must contain at least 3 characters.
+- Administrator tools are grouped under **Admin Control**.
+- The application icon is in `assets/ShopTill.ico`; the splash image is `assets/ShopTill.png`.
+- Application errors are recorded in `log.txt` inside the ShopTill application data folder:
+  - Windows: `%APPDATA%\\ShopTill\\log.txt`
+  - Linux: `~/ShopTill/log.txt`
+- Keep the `assets` and `fonts` folders beside the application source, or include them in the packaged build.
+
+### Build with PyInstaller
+Windows:
+```powershell
+pyinstaller --clean --noconfirm --windowed --onedir --name ShopTill --collect-all PySide6 --add-data "config.ini;." --add-data "fonts;fonts" --add-data "assets;assets" --icon "assets\\ShopTill.ico" app.py
+```
+Linux:
+```bash
+pyinstaller --clean --noconfirm --windowed --onedir --name ShopTill --collect-all PySide6 --add-data "config.ini:." --add-data "fonts:fonts" --add-data "assets:assets" --icon "assets/ShopTill.ico" app.py
+```

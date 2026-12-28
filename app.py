@@ -11,16 +11,54 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QStringListModel, QTimer
 from PySide6.QtGui import (QBrush, QColor, QFont, QFontDatabase, QKeySequence, QPalette, QShortcut,
-                           QTextDocument)
+                           QTextDocument, QIcon, QPixmap)
 from PySide6.QtPrintSupport import QPrintPreviewDialog, QPrinter
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QComboBox, QCompleter, QDoubleSpinBox, QFileDialog, QFrame,
-                               QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
+                               QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
                                QLineEdit, QMainWindow, QMessageBox, QPushButton, QSpinBox, QStackedWidget,
-                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QSplashScreen)
 
 import db
 import strings
+import auth
 from strings import t
+
+
+import os
+import logging
+import shutil
+import configparser
+from pathlib import Path
+
+
+def resource_path(relative_path):
+    if getattr(sys, "frozen", False):
+        base_path = Path(sys._MEIPASS)
+    else:
+        base_path = Path(__file__).resolve().parent
+
+    return base_path / relative_path
+
+
+
+APP_DATA = Path(os.getenv("APPDATA", Path.home())) / "ShopTill"
+APP_DATA.mkdir(parents=True, exist_ok=True)
+
+CONFIG_FILE = APP_DATA / "config.ini"
+
+if not CONFIG_FILE.exists():
+    shutil.copy2(resource_path("config.ini"), CONFIG_FILE)
+# Restrict the config file to the current OS user on POSIX systems.
+if os.name != "nt":
+    try:
+        os.chmod(CONFIG_FILE, 0o600)
+    except OSError:
+        pass
+
+config = configparser.ConfigParser()
+config.read(CONFIG_FILE)
+
+
 
 
 
@@ -87,7 +125,8 @@ def safe(fn):
         try:
             fn(self)
         except Exception as e:
-            QMessageBox.critical(self, "Shop Till", str(e))
+            logging.getLogger("ShopTill").exception("Unhandled UI action")
+            QMessageBox.critical(self, "ShopTill", f"{e}\n\nDetails were saved to log.txt.")
     return run
 
 
@@ -132,17 +171,12 @@ def button(text, slot, name=""):
 
 
 def shop_info():
-    """Shop name, address and phone for printed bills."""
+    """Shop name, address and phone for the printed bill (the [shop] part of config.ini)."""
     cfg = configparser.ConfigParser(interpolation=None)
     cfg.read(db.CONFIG_FILE, encoding="utf-8")
-
     s = cfg["shop"] if cfg.has_section("shop") else {}
+    return s.get("name", "Shop Till"), s.get("address", ""), s.get("phone", "")
 
-    return (
-        s.get("name", "Shop Till"),
-        s.get("address", ""),
-        s.get("phone", "")
-    )
 
 def csv_value(text):
     """Spreadsheet-friendly cell: money without symbols, and nothing that starts a formula."""
@@ -162,9 +196,10 @@ def search_box():
 
 
 class App(QMainWindow):
-    def __init__(self):
+    def __init__(self, user):
         super().__init__()
-        self.setWindowTitle("Shop Till")
+        self.user = user
+        self.setWindowTitle(f"ShopTill — {user['username']} ({user['role'].title()})")
         self.bill = {}  # lines of the bill being made: batch id -> [copy of batch row, qty]
         self.forced = set()  # lines the seller agreed to sell below the warning level
         self.last_id = None  # the line added last
@@ -184,7 +219,7 @@ class App(QMainWindow):
         side.setObjectName("side")
         side.setFixedWidth(int(210 * ZOOM))
         sl = QVBoxLayout(side)
-        title = QLabel("Shop Till")
+        title = QLabel("ShopTill")
         title.setStyleSheet("color:white; font-size:20pt; font-weight:700; padding:12px 6px;")
         sl.addWidget(title)
         self.nav = []
@@ -193,6 +228,21 @@ class App(QMainWindow):
             b.setCheckable(True)
             self.nav.append(b)
             sl.addWidget(b)
+        if self.user["role"] != "admin":
+            self.nav[1].hide()
+            self.nav[3].hide()
+        else:
+            admin_group = QGroupBox("Admin Control")
+            admin_group.setStyleSheet("QGroupBox { color:white; border:1px solid #6ca08a; border-radius:8px; margin-top:10px; padding-top:8px; font-weight:700; } QGroupBox::title { subcontrol-origin:margin; left:8px; padding:0 4px; }")
+            admin_layout = QVBoxLayout(admin_group)
+            admin_layout.setContentsMargins(7, 10, 7, 7)
+            admin_layout.setSpacing(5)
+            for label, slot in (("Manage users", self.manage_users), ("Audit log", self.view_audit),
+                                ("Backup database", self.backup_database), ("Restore database", self.restore_database)):
+                admin_layout.addWidget(button(label, slot, "nav"))
+            sl.addWidget(admin_group)
+        sl.addWidget(button("Change password", self.change_password, "nav"))
+        sl.addWidget(button("Logout", self.logout, "nav"))
         sl.addStretch()
         sl.addWidget(button("বাংলা  (Bengali)" if strings.LANG == 0 else "English",
                             lambda: QTimer.singleShot(0, self.toggle_lang), "gold"))
@@ -211,11 +261,40 @@ class App(QMainWindow):
         lay.addWidget(self.stack, 1)
         self.show_page(start)
 
+    def manage_users(self):
+        auth.UserManager(self.user, self).exec()
+
+    def change_password(self):
+        auth.ChangePasswordDialog(self.user, self).exec()
+
+    def logout(self):
+        if QMessageBox.question(self, "Logout", "Log out of ShopTill now?", QMessageBox.Yes | QMessageBox.No) == QMessageBox.Yes:
+            db.audit(self.user["user_id"], "logout", "")
+            QApplication.quit()
+
+    def view_audit(self):
+        auth.AuditViewer(self).exec()
+
+    def backup_database(self):
+        try:
+            auth.backup_database(self)
+        except Exception as exc:
+            QMessageBox.critical(self, "Backup failed", str(exc))
+
+    def restore_database(self):
+        try:
+            auth.restore_database(self)
+        except Exception as exc:
+            QMessageBox.critical(self, "Restore failed", str(exc))
+
     def toggle_lang(self):
         strings.toggle()
         self.build_ui(self.cur)
 
     def show_page(self, i):
+        if self.user["role"] != "admin" and i in (1, 3):
+            QMessageBox.warning(self, "ShopTill", "Administrator permission is required for this section.")
+            return
         self.cur = i
         self.stack.setCurrentIndex(i)
         for k, b in enumerate(self.nav):
@@ -224,7 +303,8 @@ class App(QMainWindow):
             (self.scan.setFocus, self.fields["barcode"].setFocus, self.load_stock,
              self.load_batches, self.load_trans)[i]()
         except Exception as e:
-            QMessageBox.critical(self, "Shop Till", str(e))
+            logging.getLogger("ShopTill").exception("Unhandled UI action")
+            QMessageBox.critical(self, "ShopTill", f"{e}\n\nDetails were saved to log.txt.")
 
     # ---------- Billing ----------
     def build_billing(self):
@@ -319,7 +399,8 @@ class App(QMainWindow):
             else:
                 self.scan.setFocus()
         except Exception as e:
-            QMessageBox.critical(self, "Shop Till", str(e))
+            logging.getLogger("ShopTill").exception("Unhandled UI action")
+            QMessageBox.critical(self, "ShopTill", f"{e}\n\nDetails were saved to log.txt.")
             self.scan.setFocus()
 
     def pick_suggestion(self, text):
@@ -826,7 +907,10 @@ class App(QMainWindow):
         QMessageBox.information(self, t("saved"), t("imp_ok", count, new))
 
     def export_table(self, table, filename):
-        """Saves what the table shows as a CSV file (opens in Excel)."""
+        """Saves what the table shows as a CSV file (admin only)."""
+        if self.user["role"] != "admin":
+            raise PermissionError("Only an administrator can export business data.")
+        db.audit(None, "table_export_requested", f"file={filename}")
         path, _ = QFileDialog.getSaveFileName(self, t("export"), filename, "CSV (*.csv)")
         if not path:
             return
@@ -846,11 +930,15 @@ class App(QMainWindow):
         self.s_search.textChanged.connect(self.load_stock)
         self.stock_table = make_table([t(k) for k in ("pid", "barcode", "item", "category", "company", "weight",
                                                       "instock", "costval", "sellval", "status")])
+        if self.user["role"] != "admin":
+            self.stock_table.setColumnHidden(7, True)
+            self.stock_table.setColumnHidden(8, True)
         for w in (self.sum_label, self.s_search):
             self.v.addWidget(w)
         self.v.addWidget(self.stock_table, 1)
-        self.v.addWidget(button(t("export"), lambda: self.export_table(self.stock_table, "stock.csv")),
-                         alignment=Qt.AlignRight)
+        self.stock_export_button = button(t("export"), lambda: self.export_table(self.stock_table, "stock.csv"))
+        self.stock_export_button.setVisible(self.user["role"] == "admin")
+        self.v.addWidget(self.stock_export_button, alignment=Qt.AlignRight)
 
     @safe
     def load_stock(self):
@@ -867,7 +955,10 @@ class App(QMainWindow):
                                            r["company"] or "", wt(r), left, money(r["cost_value"]),
                                            money(r["sell_value"]), t(state)), state))
         fill(self.stock_table, rows)
-        self.sum_label.setText(t("sum_stock", len(rows), money(cost), flagged))
+        if self.user["role"] == "admin":
+            self.sum_label.setText(t("sum_stock", len(rows), money(cost), flagged))
+        else:
+            self.sum_label.setText(f"Products: {len(rows)} | Items requiring attention: {flagged}")
 
     # ---------- Batches ----------
     def build_batches(self):
@@ -909,6 +1000,7 @@ class App(QMainWindow):
         if price > row["mrp"]:
             raise ValueError(t("e_mrp"))
         db.execute("UPDATE batches SET sell=%s WHERE id=%s", (price, bid))
+        db.audit(None, "batch_price_changed", f"batch_id={bid}")
         if bid in self.bill:
             self.bill[bid][0]["sell"] = price
             self.draw_bill()
@@ -923,6 +1015,8 @@ class App(QMainWindow):
         self.filter.currentIndexChanged.connect(self.load_trans)
         self.trans_table = make_table([t(k) for k in ("datetime", "type", "ref", "item", "qty", "price",
                                                       "amount", "profit")])
+        if self.user["role"] != "admin":
+            self.trans_table.setColumnHidden(7, True)
         self.trans_rows = []
         top = QHBoxLayout()
         top.addWidget(self.filter)
@@ -938,6 +1032,8 @@ class App(QMainWindow):
         d = db.today()
         self.t_summary.setText(t("today", d["bills"], money(d["total"]), money(d["profit"])))
         want = (None, "in", "out")[self.filter.currentIndex()]
+        if self.user["role"] != "admin":
+            want = "out"  # employee must not see purchase costs / margin history
         self.trans_rows = [r for r in db.transactions() if want in (None, r["kind"])]
         fill(self.trans_table, [(n, (when(r["created"]), t("in" if r["kind"] == "in" else "out_t"), r["ref"],
                                      r["name"], r["qty"], money(r["price"]), money(r["amount"]),
@@ -953,6 +1049,9 @@ class App(QMainWindow):
 
     @safe
     def export(self):
+        if self.user["role"] != "admin":
+            raise PermissionError("Only an administrator can export transaction data.")
+        db.audit(None, "transaction_export_requested", "")
         path, _ = QFileDialog.getSaveFileName(self, t("export"), "transactions.csv", "CSV (*.csv)")
         if self.trans_rows and path:
             with open(path, "w", newline="", encoding="utf-8-sig") as f:
@@ -961,9 +1060,30 @@ class App(QMainWindow):
                 out.writerows(self.trans_rows)
 
 
+def _setup_logging():
+    log_file = APP_DATA / "log.txt"
+    logging.basicConfig(filename=str(log_file), level=logging.INFO,
+                        format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+                        encoding="utf-8")
+    logging.getLogger("ShopTill").info("ShopTill started")
+
+
+def _exception_hook(exc_type, exc_value, exc_tb):
+    logging.getLogger("ShopTill").critical("Uncaught application exception",
+                                          exc_info=(exc_type, exc_value, exc_tb))
+    sys.__excepthook__(exc_type, exc_value, exc_tb)
+
+
 def main():
+    _setup_logging()
+    sys.excepthook = _exception_hook
     app = QApplication(sys.argv)
-    app.setStyle("Fusion")  # same look everywhere, whatever the system theme
+    app.setApplicationName("ShopTill")
+    app.setOrganizationName("ShopTill")
+    icon_path = resource_path("assets/ShopTill.ico")
+    if icon_path.exists():
+        app.setWindowIcon(QIcon(str(icon_path)))
+    app.setStyle("Fusion")
     palette = QPalette()
     for role, color in ((QPalette.Window, "#f4f7f5"), (QPalette.WindowText, "#10261e"),
                         (QPalette.Base, "#ffffff"), (QPalette.AlternateBase, "#eef4f1"),
@@ -974,18 +1094,41 @@ def main():
         palette.setColor(role, QColor(color))
     app.setPalette(palette)
     for ttf in (Path(getattr(sys, "_MEIPASS", db.BASE)) / "fonts").glob("*.ttf"):
-        QFontDatabase.addApplicationFont(str(ttf))  # bundled Bengali font
+        QFontDatabase.addApplicationFont(str(ttf))
     font = app.font()
     font.setPointSizeF(10 * ZOOM)
     app.setFont(font)
     app.setStyleSheet(QSS)
+    splash_pixmap = QPixmap(str(resource_path("assets/ShopTill.png")))
+    splash = QSplashScreen(splash_pixmap) if not splash_pixmap.isNull() else None
+    if splash:
+        splash.showMessage("ShopTill  •  Developed by Rudranil",
+                           Qt.AlignBottom | Qt.AlignHCenter, QColor("#ffffff"))
+        splash.show()
+        app.processEvents()
     try:
         db.init()
+        if splash:
+            splash.showMessage("ShopTill  •  Preparing sign-in...",
+                               Qt.AlignBottom | Qt.AlignHCenter, QColor("#ffffff"))
+            app.processEvents()
+            QTimer.singleShot(450, splash.close)
+            app.processEvents()
+        user = auth.login()
+        if not user:
+            return
+        db.CURRENT_USER_ID = user["user_id"]
     except Exception as error:
-        QMessageBox.critical(None, t("dberr"), f"{error}\n\n{t('dbhelp')}")
+        if splash:
+            splash.close()
+        logging.getLogger("ShopTill").exception("Startup/login failure")
+        QMessageBox.critical(None, t("dberr"), f"{error}\n\n{t('dbhelp')}\n\nSee log.txt for details.")
         return
-    window = App()
+    window = App(user)
+    if icon_path.exists():
+        window.setWindowIcon(QIcon(str(icon_path)))
     window.showMaximized()
+    logging.getLogger("ShopTill").info("Main window opened for role=%s", user["role"])
     app.exec()
 
 

@@ -1,6 +1,8 @@
 """Texts in English and Bengali."""
 from pathlib import Path
 
+VERSION = 12  # app.py, db.py and strings.py must come from the same download
+
 LANG_FILE = Path.home() / ".shoptill_lang"
 LANG = 1 if LANG_FILE.exists() and LANG_FILE.read_text().strip() == "bn" else 0
 
@@ -108,6 +110,71 @@ T.update(barcode=("Barcode", "বারকোড"), import_csv=("Import CSV", "C
                   "কিছুই ইমপোর্ট হয়নি। এই সারিগুলো ঠিক করে আবার চেষ্টা করুন:\n{0}"),
          imp_row=("Row {0}: {1}", "সারি {0}: {1}"), imp_empty=("The file has no rows.", "ফাইলে কোনো সারি নেই।"),
          e_pid=("Product ID {0} does not exist.", "প্রোডাক্ট আইডি {0} পাওয়া যায়নি।"))
+
+T.update(
+    login_title=("Sign in to Shop Till", "Shop Till-এ সাইন ইন করুন"),
+    login_hint=("Enter your username and password.", "আপনার ইউজারনেম ও পাসওয়ার্ড দিন।"),
+    username=("Username", "ইউজারনেম"), password=("Password", "পাসওয়ার্ড"),
+    confirm_pw=("Repeat password", "পাসওয়ার্ড আবার লিখুন"), login_btn=("Sign in", "সাইন ইন"),
+    quit=("Quit", "বন্ধ করুন"), ok=("OK", "ঠিক আছে"), cancel=("Cancel", "বাতিল"),
+    create=("Create account", "অ্যাকাউন্ট তৈরি করুন"),
+    e_login=("Wrong username or password, or the account is locked for a few minutes.",
+             "ইউজারনেম বা পাসওয়ার্ড ভুল, অথবা অ্যাকাউন্ট কয়েক মিনিটের জন্য লক করা আছে।"),
+    setup_title=("Create the owner account", "মালিকের অ্যাকাউন্ট তৈরি করুন"),
+    setup_hint=("This is the first start. Choose a username and a strong password for the shop owner. "
+                "There is no default password.",
+                "এটি প্রথমবার চালু করা হচ্ছে। মালিকের জন্য একটি ইউজারনেম ও শক্তিশালী পাসওয়ার্ড বেছে নিন। কোনো ডিফল্ট পাসওয়ার্ড নেই।"),
+    e_pw_short=("The password needs at least 10 characters, including a letter and a number, and must not be "
+                "a common password or the username.",
+                "পাসওয়ার্ডে অন্তত 10টি অক্ষর থাকতে হবে, তাতে অক্ষর ও সংখ্যা দুটোই লাগবে; এটি সাধারণ পাসওয়ার্ড বা ইউজারনেম হতে পারবে না।"),
+    e_pw_match=("The two passwords are different.", "দুটি পাসওয়ার্ড মেলেনি।"),
+    e_user_bad=("Username: 3 to 30 letters, numbers, dots or underscores.",
+                "ইউজারনেমে 3 থেকে 30টি ইংরেজি অক্ষর, সংখ্যা, ডট বা আন্ডারস্কোর থাকতে পারবে।"),
+    e_user_taken=("That username already exists.", "এই ইউজারনেম আগে থেকেই আছে।"),
+    e_old_pw=("The current password is wrong.", "বর্তমান পাসওয়ার্ড ভুল।"),
+    e_pw_same=("The new password must be different from the current one.",
+               "নতুন পাসওয়ার্ড বর্তমানটির থেকে আলাদা হতে হবে।"),
+    e_self=("You cannot disable your own account.", "নিজের অ্যাকাউন্ট বন্ধ করা যাবে না।"),
+    e_last_owner=("There must always be at least one active owner.", "অন্তত একজন সক্রিয় মালিক সবসময় থাকতে হবে।"),
+    e_denied=("Only the owner can do this.", "শুধু মালিক এটি করতে পারবেন।"),
+    e_pick_user=("Select a user first.", "আগে একজন ব্যবহারকারী বেছে নিন।"),
+    lock_title=("Screen locked", "স্ক্রিন লক করা আছে"),
+    lock_hint=("The screen locked after {0} minutes without use. Enter your password to continue. Your bill is kept.",
+               "{0} মিনিট ব্যবহার না করায় স্ক্রিন লক হয়েছে। চালিয়ে যেতে পাসওয়ার্ড দিন। আপনার বিল ঠিকই আছে।"),
+    unlock=("Unlock", "আনলক"), logout=("Log out", "লগ আউট"),
+    logout_bill=("The bill has items that are not sold yet. Log out and discard them?",
+                 "বিলে এমন পণ্য আছে যা এখনও বিক্রি হয়নি। লগ আউট করে সেগুলো বাদ দেবেন?"),
+    signed_in=("Signed in: {0} ({1})", "সাইন ইন: {0} ({1})"), role_owner=("Owner", "মালিক"),
+    role_staff=("Staff", "কর্মী"), change_pw=("Change my password", "আমার পাসওয়ার্ড বদলান"),
+    old_pw=("Current password", "বর্তমান পাসওয়ার্ড"), new_pw=("New password", "নতুন পাসওয়ার্ড"),
+    pw_changed=("Password changed.", "পাসওয়ার্ড বদলানো হয়েছে।"),
+    must_change_hint=("You must choose a new password before you continue.",
+                      "চালিয়ে যাওয়ার আগে একটি নতুন পাসওয়ার্ড বেছে নিন।"),
+    admin=("Admin", "অ্যাডমিন"), users=("Users", "ব্যবহারকারী"), activity=("Activity log", "কার্যকলাপের তালিকা"),
+    add_user=("Add user", "ব্যবহারকারী যোগ করুন"), reset_pw=("Reset password", "পাসওয়ার্ড রিসেট"),
+    toggle_user=("Disable / enable", "চালু / বন্ধ করুন"), user=("User", "ব্যবহারকারী"), role=("Role", "ভূমিকা"),
+    active=("Active", "সক্রিয়"), disabled=("Disabled", "বন্ধ"), last_login=("Last sign-in", "শেষ সাইন ইন"),
+    when=("Time", "সময়"), action=("Action", "কাজ"), detail=("Details", "বিবরণ"),
+    reset_t=("Reset password for {0}", "{0}-এর পাসওয়ার্ড রিসেট"),
+    reset_hint=("They must choose their own new password at the next sign-in.",
+                "পরের বার সাইন ইন করার সময় তাঁকে নিজের নতুন পাসওয়ার্ড বেছে নিতে হবে।"),
+    backup=("Encrypted backup", "এনক্রিপ্টেড ব্যাকআপ"), restore=("Restore backup", "ব্যাকআপ থেকে ফেরত আনুন"),
+    backup_hint=("The backup file is encrypted with this password. Keep it safe: without it the backup cannot be "
+                 "opened. User accounts are not included.",
+                 "ব্যাকআপ ফাইলটি এই পাসওয়ার্ড দিয়ে এনক্রিপ্ট হবে। সযত্নে রাখুন: এটি ছাড়া ব্যাকআপ খোলা যাবে না। ব্যবহারকারীর অ্যাকাউন্ট ব্যাকআপে থাকে না।"),
+    backup_pw=("Backup password", "ব্যাকআপের পাসওয়ার্ড"), backup_ok=("Backup saved.", "ব্যাকআপ সংরক্ষিত হয়েছে।"),
+    restore_hint=("Restoring REPLACES all current stock, bills and sales with the backup. Type RESTORE to confirm.",
+                  "ফেরত আনলে বর্তমান সব স্টক, বিল ও বিক্রির তথ্য ব্যাকআপ দিয়ে বদলে যাবে। নিশ্চিত করতে RESTORE লিখুন।"),
+    restore_word=("Confirmation", "নিশ্চিতকরণ"), restored=("Backup restored.", "ব্যাকআপ ফেরত আনা হয়েছে।"),
+    e_restore_word=("Type RESTORE exactly to continue.", "চালিয়ে যেতে ঠিক RESTORE লিখুন।"),
+    e_backup=("Could not open the backup: wrong password, or the file is damaged or not a Shop Till backup.",
+              "ব্যাকআপ খোলা যায়নি: পাসওয়ার্ড ভুল, অথবা ফাইলটি নষ্ট বা Shop Till-এর ব্যাকআপ নয়।"),
+    sum_stock_staff=("Products: {0}   |   Low or out: {1}", "পণ্য: {0}টি   |   কম বা শেষ: {1}টি"),
+    hint_qty_staff=("Change the yellow Qty box with the arrows or by typing (Qty 0 removes the item).",
+                    "হলুদ পরিমাণের ঘর তীর চিহ্ন দিয়ে বা লিখে বদলান (পরিমাণ 0 দিলে পণ্যটি বাদ যাবে)।"),
+    sec_t=("Security warning", "নিরাপত্তা সতর্কতা"),
+    warn_cfg=("config.ini still has the sample database password. Change it as described in README (SECURITY).",
+              "config.ini-তে এখনও নমুনা ডাটাবেস পাসওয়ার্ড আছে। README-র (SECURITY) নির্দেশমতো এটি বদলান।"))
 
 
 def t(key, *args):

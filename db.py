@@ -1,5 +1,6 @@
 """All MySQL access for Shop Till."""
 import configparser
+import os
 import sys
 from contextlib import contextmanager
 from pathlib import Path
@@ -8,46 +9,20 @@ import pymysql
 import pymysql.cursors
 
 BASE = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
-
-
-import os
-import shutil
-
-APP_DATA = Path(os.environ.get("APPDATA", Path.home())) / "ShopTill"
+APP_DATA = Path(os.getenv("APPDATA", Path.home())) / "ShopTill"
 APP_DATA.mkdir(parents=True, exist_ok=True)
-
 CONFIG_FILE = APP_DATA / "config.ini"
-
-# Copy default config on first launch
-if not CONFIG_FILE.exists():
-    resource_dir = Path(
-        getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)
-    )
-    default_config = resource_dir / "config.ini"
-
-    if not default_config.exists():
-        raise FileNotFoundError("Default config.ini is missing.")
-
-    shutil.copy2(default_config, CONFIG_FILE)
-
+CURRENT_USER_ID = None
 
 
 def settings():
     cfg = configparser.ConfigParser(interpolation=None)
-
     if not cfg.read(CONFIG_FILE, encoding="utf-8"):
-        raise RuntimeError("config.ini was not found.")
-
+        raise RuntimeError(f"config.ini was not found at {CONFIG_FILE}.")
     s = cfg["mysql"]
+    return dict(host=s["host"], port=s.getint("port"), user=s["user"], password=s["password"],
+                charset="utf8mb4", cursorclass=pymysql.cursors.DictCursor), s["database"]
 
-    return dict(
-        host=s["host"],
-        port=s.getint("port"),
-        user=s["user"],
-        password=s["password"],
-        charset="utf8mb4",
-        cursorclass=pymysql.cursors.DictCursor
-    ), s["database"]
 
 @contextmanager
 def session(use_db=True):
@@ -99,8 +74,8 @@ def _init():
     name = settings()[1]
     if not name.isidentifier():
         raise RuntimeError("Database name may use only letters, numbers and _.")
-    with session(use_db=False) as cur:
-        cur.execute(f"CREATE DATABASE IF NOT EXISTS `{name}` CHARACTER SET utf8mb4")
+    # The database must be created by the installer/admin. The app account
+    # should only receive privileges scoped to this database.
     with session() as cur:
         cur.execute("""CREATE TABLE IF NOT EXISTS products(
             product_id INT AUTO_INCREMENT PRIMARY KEY, barcode VARCHAR(64) NULL UNIQUE,
@@ -123,6 +98,24 @@ def _init():
             qty INT NOT NULL, buy DECIMAL(10,2), mrp DECIMAL(10,2), sell DECIMAL(10,2),
             FOREIGN KEY(bill_id) REFERENCES bills(id),
             FOREIGN KEY(batch_id) REFERENCES batches(id))""")
+        cur.execute("""CREATE TABLE IF NOT EXISTS app_users(
+            user_id INT AUTO_INCREMENT PRIMARY KEY,
+            username VARCHAR(64) NOT NULL UNIQUE,
+            password_salt CHAR(32) NOT NULL,
+            password_hash CHAR(64) NOT NULL,
+            role ENUM('admin','employee') NOT NULL DEFAULT 'employee',
+            is_active TINYINT(1) NOT NULL DEFAULT 1,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB""")
+        cur.execute("""CREATE TABLE IF NOT EXISTS audit_logs(
+            log_id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            user_id INT NULL,
+            action VARCHAR(64) NOT NULL,
+            details VARCHAR(1000) NOT NULL DEFAULT '',
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_audit_created(created_at),
+            INDEX idx_audit_user(user_id)
+        ) ENGINE=InnoDB""")
         cur.execute("SHOW COLUMNS FROM batches LIKE 'name'")
         if cur.fetchone():
             _migrate(cur)
@@ -168,8 +161,11 @@ def execute(sql, params=()):
 
 
 def add_stock(batch, product=None, product_id=None):
-    """Saves a purchase batch. New item: pass `product` (a Product ID is created for it).
-    Existing item: pass `product_id`. Returns the Product ID text, e.g. P00007."""
+    """Saves a purchase batch. New item: pass `product`; existing item: pass `product_id`."""
+    if int(batch.get("qty", 0)) <= 0 or int(batch.get("qty_left", 0)) < 0:
+        raise ValueError("Stock quantities are invalid.")
+    if any(float(batch.get(k, 0)) < 0 for k in ("buy", "mrp", "sell")):
+        raise ValueError("Prices cannot be negative.")
     with session() as cur:
         if product_id is None:
             if product["barcode"]:
@@ -185,6 +181,7 @@ def add_stock(batch, product=None, product_id=None):
         batch = dict(batch, product_id=product_id)
         cur.execute(f"INSERT INTO batches({','.join(batch)}) VALUES({','.join(['%s'] * len(batch))})",
                     tuple(batch.values()))
+    audit(None, "stock_batch_added", f"product_id={product_id}")
     return code(product_id)
 
 
@@ -228,6 +225,7 @@ def add_many(items):
             row = dict(batch, product_id=pid)
             cur.execute(f"INSERT INTO batches({','.join(row)}) VALUES({','.join(['%s'] * len(row))})",
                         tuple(row.values()))
+    audit(None, "stock_csv_imported", f"rows={len(items)}; new_products={new}")
     return len(items), new
 
 
@@ -277,6 +275,15 @@ def suggest(text):
 
 def checkout(lines, customer="", mode="Cash"):
     """lines = [(batch_row, qty)]. Returns the bill number. All or nothing."""
+    if not lines or len(lines) > 500:
+        raise ValueError("A bill must contain between 1 and 500 lines.")
+    if len(customer) > 100 or mode not in ("Cash", "Card", "UPI"):
+        raise ValueError("Customer or payment details are invalid.")
+    for batch, qty in lines:
+        if not isinstance(qty, int) or qty <= 0 or qty > 1_000_000:
+            raise ValueError("Bill quantity must be a positive whole number.")
+        if any(float(batch.get(k, 0)) < 0 for k in ("buy", "mrp", "sell")):
+            raise ValueError("Bill contains an invalid price.")
     with session() as cur:
         mrp = sum(b["mrp"] * q for b, q in lines)
         total = sum(b["sell"] * q for b, q in lines)
@@ -291,6 +298,7 @@ def checkout(lines, customer="", mode="Cash"):
             cur.execute("""INSERT INTO sale_items(bill_id,batch_id,qty,buy,mrp,sell)
                            VALUES(%s,%s,%s,%s,%s,%s)""",
                         (bill, b["id"], q, b["buy"], b["mrp"], b["sell"]))
+    audit(None, "bill_created", f"bill_id={bill}; lines={len(lines)}")
     return bill
 
 
@@ -322,3 +330,13 @@ def get_bill(number):
 
 def last_bill_number():
     return query("SELECT MAX(id) AS n FROM bills")[0]["n"]
+
+
+def audit(user_id, action, details=""):
+    """Append a security/business event without ever recording credentials."""
+    clean = str(details).replace("\x00", "")[:1000]
+    if user_id is None:
+        user_id = CURRENT_USER_ID
+    with session() as cur:
+        cur.execute("INSERT INTO audit_logs(user_id,action,details) VALUES(%s,%s,%s)",
+                    (user_id, str(action)[:64], clean))
