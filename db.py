@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pymysql
 import pymysql.cursors
+import strings  # used by database error messages in compatible builds
 
 BASE = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 APP_DATA = Path(os.getenv("APPDATA", Path.home())) / "ShopTill"

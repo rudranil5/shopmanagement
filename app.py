@@ -9,9 +9,9 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QStringListModel, QTimer
+from PySide6.QtCore import Qt, QStringListModel, QTimer, QSize
 from PySide6.QtGui import (QBrush, QColor, QFont, QFontDatabase, QKeySequence, QPalette, QShortcut,
-                           QTextDocument, QIcon, QPixmap)
+                           QTextDocument, QIcon, QPixmap, QMovie)
 from PySide6.QtPrintSupport import QPrintPreviewDialog, QPrinter
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QComboBox, QCompleter, QDoubleSpinBox, QFileDialog, QFrame,
                                QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
@@ -231,21 +231,24 @@ class App(QMainWindow):
         if self.user["role"] != "admin":
             self.nav[1].hide()
             self.nav[3].hide()
-        else:
-            admin_group = QGroupBox("Admin Control")
-            admin_group.setStyleSheet("QGroupBox { color:white; border:1px solid #6ca08a; border-radius:8px; margin-top:10px; padding-top:8px; font-weight:700; } QGroupBox::title { subcontrol-origin:margin; left:8px; padding:0 4px; }")
-            admin_layout = QVBoxLayout(admin_group)
-            admin_layout.setContentsMargins(7, 10, 7, 7)
-            admin_layout.setSpacing(5)
-            for label, slot in (("Manage users", self.manage_users), ("Audit log", self.view_audit),
-                                ("Backup database", self.backup_database), ("Restore database", self.restore_database)):
-                admin_layout.addWidget(button(label, slot, "nav"))
-            sl.addWidget(admin_group)
-        sl.addWidget(button("Change password", self.change_password, "nav"))
-        sl.addWidget(button("Logout", self.logout, "nav"))
         sl.addStretch()
-        sl.addWidget(button("বাংলা  (Bengali)" if strings.LANG == 0 else "English",
-                            lambda: QTimer.singleShot(0, self.toggle_lang), "gold"))
+        if self.user["role"] == "admin":
+            self.admin_toggle = button(t("admin_control"), self.toggle_admin_control, "nav")
+            self.admin_toggle.setCheckable(True)
+            sl.addWidget(self.admin_toggle)
+            self.admin_panel = QFrame()
+            self.admin_panel.setStyleSheet("QFrame { background:#0b4a37; border-radius:7px; }")
+            admin_layout = QVBoxLayout(self.admin_panel)
+            admin_layout.setContentsMargins(6, 5, 6, 5)
+            admin_layout.setSpacing(3)
+            for key, slot in (("manage_users", self.manage_users), ("audit_log", self.view_audit),
+                              ("backup_database", self.backup_database), ("restore_database", self.restore_database)):
+                admin_layout.addWidget(button(t(key), slot, "nav"))
+            self.admin_panel.hide()
+            sl.addWidget(self.admin_panel)
+        sl.addWidget(button(t("change_password"), self.change_password, "nav"))
+        sl.addWidget(button(t("logout"), self.logout, "nav"))
+        sl.addWidget(button(t("language_toggle"), self.toggle_lang, "gold"))
         self.stack = QStackedWidget()
         for key, build in zip(KEYS, (self.build_billing, self.build_stock_in, self.build_stock,
                                      self.build_batches, self.build_trans)):
@@ -260,6 +263,12 @@ class App(QMainWindow):
         lay.addWidget(side)
         lay.addWidget(self.stack, 1)
         self.show_page(start)
+
+    def toggle_admin_control(self):
+        if hasattr(self, "admin_panel"):
+            visible = not self.admin_panel.isVisible()
+            self.admin_panel.setVisible(visible)
+            self.admin_toggle.setChecked(visible)
 
     def manage_users(self):
         auth.UserManager(self.user, self).exec()
@@ -1061,11 +1070,22 @@ class App(QMainWindow):
 
 
 def _setup_logging():
+    """Create a persistent log before any database or UI startup work."""
+    APP_DATA.mkdir(parents=True, exist_ok=True)
     log_file = APP_DATA / "log.txt"
-    logging.basicConfig(filename=str(log_file), level=logging.INFO,
-                        format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
-                        encoding="utf-8")
-    logging.getLogger("ShopTill").info("ShopTill started")
+    handler = logging.FileHandler(log_file, encoding="utf-8")
+    handler.setFormatter(logging.Formatter(
+        "%(asctime)s | %(levelname)s | %(name)s | %(message)s"))
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    # Avoid duplicate file handlers if main() is invoked more than once in tests.
+    if not any(isinstance(h, logging.FileHandler) and
+               Path(getattr(h, "baseFilename", "")).resolve() == log_file.resolve()
+               for h in root.handlers):
+        root.addHandler(handler)
+    else:
+        handler.close()
+    logging.getLogger("ShopTill").info("ShopTill started; log file: %s", log_file)
 
 
 def _exception_hook(exc_type, exc_value, exc_tb):
@@ -1099,21 +1119,37 @@ def main():
     font.setPointSizeF(10 * ZOOM)
     app.setFont(font)
     app.setStyleSheet(QSS)
-    splash_pixmap = QPixmap(str(resource_path("assets/ShopTill.png")))
-    splash = QSplashScreen(splash_pixmap) if not splash_pixmap.isNull() else None
-    if splash:
-        splash.showMessage("ShopTill  •  Developed by Rudranil",
-                           Qt.AlignBottom | Qt.AlignHCenter, QColor("#ffffff"))
-        splash.show()
-        app.processEvents()
+    splash = QWidget(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+    splash.setFixedSize(440, 390)
+    splash.setStyleSheet("background:#0f5c43; border:2px solid #f2b01e; border-radius:18px;")
+    splash_layout = QVBoxLayout(splash)
+    splash_layout.setContentsMargins(25, 22, 25, 22)
+    splash_logo = QLabel()
+    splash_logo.setAlignment(Qt.AlignCenter)
+    splash_movie = QMovie(str(resource_path("assets/ShopTill-loading.gif")))
+    splash_movie.setScaledSize(QSize(210, 210))
+    if splash_movie.isValid():
+        splash_logo.setMovie(splash_movie)
+        splash_movie.start()
+    else:
+        splash_logo.setPixmap(QPixmap(str(resource_path("assets/ShopTill.png"))).scaled(
+            210, 210, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+    splash_layout.addWidget(splash_logo, 1)
+    splash_title = QLabel("ShopTill")
+    splash_title.setAlignment(Qt.AlignCenter)
+    splash_title.setStyleSheet("color:#ffffff; font-size:30px; font-weight:700; border:0;")
+    splash_layout.addWidget(splash_title)
+    splash_credit = QLabel("Developed by Rudranil  •  Starting...")
+    splash_credit.setAlignment(Qt.AlignCenter)
+    splash_credit.setStyleSheet("color:#f2b01e; font-size:11pt; border:0;")
+    splash_layout.addWidget(splash_credit)
+    screen = app.primaryScreen().availableGeometry()
+    splash.move(screen.center() - splash.rect().center())
+    splash.show()
+    app.processEvents()
     try:
         db.init()
-        if splash:
-            splash.showMessage("ShopTill  •  Preparing sign-in...",
-                               Qt.AlignBottom | Qt.AlignHCenter, QColor("#ffffff"))
-            app.processEvents()
-            QTimer.singleShot(450, splash.close)
-            app.processEvents()
+        splash.close()
         user = auth.login()
         if not user:
             return
