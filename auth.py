@@ -14,13 +14,14 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 import base64
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QMovie
+from PySide6.QtCore import Qt, QSize
+from PySide6.QtGui import QMovie, QPixmap
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QInputDialog,
-    QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QComboBox,
+    QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QComboBox, QFrame,
     QVBoxLayout, QWidget, QFileDialog)
 
 import db
+import strings
 
 ITERATIONS = 600_000
 
@@ -67,82 +68,94 @@ class LoginDialog(QDialog):
         super().__init__(parent)
         self.first_run = first_run
         self.user = None
-        self.setWindowTitle("ShopTill — Create administrator" if first_run else "Welcome to ShopTill")
-        self.setMinimumWidth(430)
+        L = strings.t
+        self.setWindowTitle("ShopTill — " + (L("login_create") if first_run else L("login_welcome")))
+        self.setMinimumSize(900, 560)
         self.setStyleSheet("""
-            QDialog { background:#f3f7f4; }
-            QLabel#brand { color:#0f5c43; font-size:25px; font-weight:700; }
-            QLabel#hint { color:#60766b; font-size:10pt; }
-            QLineEdit, QComboBox { padding:11px; border:1px solid #b7cabe; border-radius:8px; background:white; min-height:20px; }
-            QPushButton { background:#0f5c43; color:white; border:0; border-radius:8px; padding:10px 20px; font-weight:600; }
+            QDialog { background:#f4f7f5; }
+            QFrame#brandPanel { background:#0f5c43; border:0; }
+            QLabel#brandTitle { color:#ffffff; font-size:34pt; font-weight:800; }
+            QLabel#brandTag { color:#e5f3eb; font-size:13pt; }
+            QLabel#formTitle { color:#123b2c; font-size:25pt; font-weight:700; }
+            QLabel#muted { color:#63786e; font-size:11pt; }
+            QLabel#fieldLabel { color:#183c2d; font-size:11pt; font-weight:600; }
+            QLineEdit, QComboBox { color:#142d22; background:#ffffff; selection-background-color:#0f5c43;
+                selection-color:#ffffff; border:1px solid #a9c3b5; border-radius:9px;
+                padding:13px 14px; min-height:24px; font-size:12pt; }
+            QComboBox:!editable { color:#142d22; }
+            QComboBox QAbstractItemView { color:#142d22; background:#ffffff; selection-background-color:#d9eee3;
+                selection-color:#10291d; outline:0; padding:5px; }
+            QPushButton { background:#0f5c43; color:white; border:0; border-radius:9px;
+                padding:13px 22px; font-size:12pt; font-weight:700; min-width:110px; }
             QPushButton:hover { background:#0a4432; }
+            QPushButton:disabled { background:#9aaba2; }
         """)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 24, 28, 22)
-        layout.setSpacing(12)
-        logo = QLabel()
-        logo.setAlignment(Qt.AlignCenter)
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        brand = QFrame(); brand.setObjectName("brandPanel")
+        brand_layout = QVBoxLayout(brand)
+        brand_layout.setContentsMargins(45, 45, 45, 45)
+        brand_layout.setAlignment(Qt.AlignCenter)
+        logo = QLabel(); logo.setAlignment(Qt.AlignCenter)
         self.logo_movie = QMovie(str(Path(__file__).resolve().parent / "assets" / "ShopTill-loading.gif"))
+        self.logo_movie.setScaledSize(QSize(250, 250))
         if self.logo_movie.isValid():
-            logo.setMovie(self.logo_movie)
-            self.logo_movie.start()
+            logo.setMovie(self.logo_movie); self.logo_movie.start()
         else:
-            logo.setText("ShopTill")
-        layout.addWidget(logo)
-        brand = QLabel("ShopTill")
-        brand.setObjectName("brand")
-        brand.setAlignment(Qt.AlignCenter)
-        layout.addWidget(brand)
-        hint = QLabel("Create your administrator account" if first_run else "Sign in to continue")
-        hint.setObjectName("hint")
-        hint.setAlignment(Qt.AlignCenter)
-        layout.addWidget(hint)
-        credit = QLabel("Developed by Rudranil")
-        credit.setAlignment(Qt.AlignCenter)
-        credit.setStyleSheet("color:#82958b; font-size:9pt;")
-        layout.addWidget(credit)
-        form = QFormLayout()
+            logo.setPixmap(QPixmap(str(Path(__file__).resolve().parent / "assets" / "ShopTill.png")))
+        brand_layout.addWidget(logo)
+        title = QLabel("ShopTill"); title.setObjectName("brandTitle"); title.setAlignment(Qt.AlignCenter)
+        brand_layout.addWidget(title)
+        tagline = QLabel(L("login_start_hint")); tagline.setObjectName("brandTag"); tagline.setAlignment(Qt.AlignCenter)
+        brand_layout.addWidget(tagline)
+        credit = QLabel(L("login_developed")); credit.setObjectName("brandTag"); credit.setAlignment(Qt.AlignCenter)
+        brand_layout.addSpacing(18); brand_layout.addWidget(credit)
+        outer.addWidget(brand, 5)
+
+        right = QWidget(); right_layout = QVBoxLayout(right)
+        right_layout.setContentsMargins(65, 55, 65, 55)
+        right_layout.addStretch(1)
+        heading = QLabel(L("login_create") if first_run else L("login_welcome")); heading.setObjectName("formTitle")
+        right_layout.addWidget(heading)
+        subtitle = QLabel(L("login_subtitle")); subtitle.setObjectName("muted")
+        right_layout.addWidget(subtitle)
+        right_layout.addSpacing(30)
+        form = QFormLayout(); form.setVerticalSpacing(18); form.setHorizontalSpacing(18)
         if first_run:
-            self.username = QLineEdit()
-            self.username.setMaxLength(64)
+            self.username = QLineEdit(); self.username.setMaxLength(64)
         else:
-            self.username = QComboBox()
-            self.username.setEditable(False)
-            self.username.addItem("Select your account", None)
+            self.username = QComboBox(); self.username.setEditable(False)
+            self.username.addItem(L("login_pick"), None)
             try:
                 rows = db.query("SELECT username FROM app_users WHERE is_active=1 ORDER BY username")
-                for row in rows:
-                    self.username.addItem(row["username"], row["username"])
+                for row in rows: self.username.addItem(row["username"], row["username"])
             except Exception:
                 pass
-        self.password = QLineEdit()
-        self.password.setPlaceholderText("Enter password")
-        self.password.setEchoMode(QLineEdit.Password)
-        self.password.setMaxLength(256)
-        self.confirm = QLineEdit()
-        self.confirm.setPlaceholderText("Re-enter password")
-        self.confirm.setEchoMode(QLineEdit.Password)
-        self.confirm.setMaxLength(256)
-        form.addRow("Username" if first_run else "Choose account", self.username)
-        form.addRow("Password", self.password)
-        if first_run:
-            form.addRow("Confirm password", self.confirm)
-            self.username.textChanged.connect(self.check_username)
-        layout.addLayout(form)
-        self.warning = QLabel("")
-        self.warning.setStyleSheet("color:#b45309;")
-        self.warning.setWordWrap(True)
-        layout.addWidget(self.warning)
+            self.username.setCurrentIndex(0)
+        self.password = QLineEdit(); self.password.setPlaceholderText(L("login_password_hint"))
+        self.password.setEchoMode(QLineEdit.Password); self.password.setMaxLength(256)
+        self.confirm = QLineEdit(); self.confirm.setEchoMode(QLineEdit.Password); self.confirm.setMaxLength(256)
+        form.addRow(L("login_username") if first_run else L("login_choose"), self.username)
+        form.addRow(L("login_password"), self.password)
+        if first_run: form.addRow(L("login_confirm"), self.confirm)
+        right_layout.addLayout(form)
+        self.warning = QLabel(""); self.warning.setStyleSheet("color:#b45309; font-size:10pt;"); self.warning.setWordWrap(True)
+        right_layout.addWidget(self.warning)
+        right_layout.addSpacing(18)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText("Create account" if first_run else "Sign in")
-        buttons.accepted.connect(self.submit)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        buttons.button(QDialogButtonBox.Ok).setText(L("login_create") if first_run else L("login_signin"))
+        buttons.button(QDialogButtonBox.Cancel).setText(L("cancel"))
+        buttons.accepted.connect(self.submit); buttons.rejected.connect(self.reject)
+        right_layout.addWidget(buttons)
+        right_layout.addStretch(1)
+        outer.addWidget(right, 6)
+        if first_run: self.username.textChanged.connect(self.check_username)
         self.password.returnPressed.connect(self.submit)
 
     def check_username(self, value):
         if value.strip() and len(value.strip()) < 3:
-            self.warning.setText("Username is too short. Please enter at least 3 characters (letters, numbers, dot or underscore).")
+            self.warning.setText("Username needs at least 3 characters. A single letter is not enough." if strings.LANG == 0 else "ইউজারনেম অন্তত ৩ অক্ষরের হতে হবে। শুধু একটি অক্ষর দিলে হবে না।")
         else:
             self.warning.clear()
 
@@ -150,18 +163,15 @@ class LoginDialog(QDialog):
         try:
             if self.first_run:
                 if len(self.username.text().strip()) < 3:
-                    raise ValueError("Please choose a username with at least 3 characters. A single letter is not enough.")
-                if self.password.text() != self.confirm.text():
-                    raise ValueError("Passwords do not match.")
+                    raise ValueError("Please choose a username with at least 3 characters." if strings.LANG == 0 else "অন্তত ৩ অক্ষরের ইউজারনেম লিখুন।")
+                if self.password.text() != self.confirm.text(): raise ValueError("Passwords do not match.")
                 create_user(self.username.text(), self.password.text(), "admin")
                 self.user = authenticate(self.username.text(), self.password.text())
             else:
                 selected = self.username.currentData()
-                if not selected:
-                    raise ValueError("Please select your user account from the dropdown.")
+                if not selected: raise ValueError("Please select your user account from the dropdown.")
                 self.user = authenticate(selected, self.password.text())
-                if not self.user:
-                    raise ValueError("Incorrect password, or this account is disabled.")
+                if not self.user: raise ValueError("Incorrect password, or this account is disabled.")
             self.accept()
         except Exception as exc:
             import logging
@@ -172,6 +182,7 @@ class LoginDialog(QDialog):
 def login(parent=None):
     first = not has_users()
     dialog = LoginDialog(first, parent)
+    dialog.setWindowState(dialog.windowState() | Qt.WindowMaximized)
     if dialog.exec() == QDialog.Accepted:
         return dialog.user
     return None

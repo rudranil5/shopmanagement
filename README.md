@@ -142,3 +142,12 @@ Linux:
 ```bash
 pyinstaller --clean --noconfirm --windowed --onedir --name ShopTill --collect-all PySide6 --add-data "config.ini:." --add-data "fonts:fonts" --add-data "assets:assets" --icon "assets/ShopTill.ico" app.py
 ```
+
+
+UI UPDATE (v4)
+  - The sign-in window opens maximized and uses a two-panel layout.
+  - The ShopTill loading GIF is shown during startup and on the sign-in screen.
+  - Administrator actions are grouped under one collapsible Admin Control option.
+  - Admin Control, Change password, Logout and the language toggle are at the bottom of the sidebar.
+  - Login and sidebar labels support English and Bengali.
+  - Active users are selected from a readable account dropdown.
