@@ -1,37 +1,72 @@
-
-name: Build ShopTill Windows
+name: Build ShopTill for Windows
 
 on:
-  workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  build:
+  build-windows:
     runs-on: windows-latest
 
     steps:
-      - name: Checkout
+      - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Setup Python
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: '3.11'
+          cache: pip
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install pyinstaller
 
-      - name: Build application
+      - name: Check required files
+        shell: pwsh
         run: |
-          pyinstaller --clean --noconfirm --windowed --onedir --name ShopTill --add-data "config.ini;." --add-data "fonts;fonts" app.py
+          $required = @(
+            'app.py',
+            'config.ini',
+            'assets/ShopTill.ico',
+            'assets/ShopTill.png',
+            'assets/ShopTill-loading.gif'
+          )
+          $missing = @($required | Where-Object { -not (Test-Path $_) })
+          if ($missing.Count -gt 0) {
+            Write-Error "Missing required build files: $($missing -join ', '). Check the filenames and the assets folder."
+          }
 
-      - name: Upload application
+      - name: Build Windows executable
+        shell: pwsh
+        run: |
+          $pyinstallerArgs = @(
+            '--noconfirm',
+            '--clean',
+            '--windowed',
+            '--name', 'ShopTill',
+            '--icon', 'assets/ShopTill.ico',
+            '--add-data', 'assets;assets',
+            '--add-data', 'config.ini;.',
+            '--collect-all', 'PySide6',
+            'app.py'
+          )
+          if (Test-Path 'fonts') {
+            $pyinstallerArgs = @('--add-data', 'fonts;fonts') + $pyinstallerArgs
+          }
+          pyinstaller @pyinstallerArgs
+
+      - name: Upload Windows application
         uses: actions/upload-artifact@v4
         with:
           name: ShopTill-Windows
           path: dist/ShopTill/
+          if-no-files-found: error
+          retention-days: 14

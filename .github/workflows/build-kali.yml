@@ -39,7 +39,7 @@ jobs:
       - name: Build ShopTill
         run: |
           pyinstaller --clean --noconfirm --noconsole --onedir \
-            --name ShopTill \
+            --name MyShop \
             --add-data "fonts:fonts" \
             app.py
 
