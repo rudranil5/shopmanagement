@@ -7,6 +7,7 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+import sys
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -15,7 +16,7 @@ from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 import base64
 
 from PySide6.QtCore import Qt, QSize
-from PySide6.QtGui import QMovie, QPixmap
+from PySide6.QtGui import QIcon, QMovie, QPixmap
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QInputDialog,
     QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QComboBox, QFrame,
     QVBoxLayout, QWidget, QFileDialog)
@@ -24,6 +25,15 @@ import db
 import strings
 
 ITERATIONS = 600_000
+
+
+def _resource_path(relative_path):
+    """Resolve bundled assets in both source runs and PyInstaller builds."""
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        base_path = Path(sys._MEIPASS)
+    else:
+        base_path = Path(__file__).resolve().parent
+    return base_path / relative_path
 
 
 def _password_hash(password, salt=None):
@@ -70,6 +80,9 @@ class LoginDialog(QDialog):
         self.user = None
         L = strings.t
         self.setWindowTitle("ShopTill — " + (L("login_create") if first_run else L("login_welcome")))
+        icon_path = _resource_path("assets/ShopTill.ico")
+        if icon_path.is_file():
+            self.setWindowIcon(QIcon(str(icon_path)))
         self.setMinimumSize(900, 560)
         self.setStyleSheet("""
             QDialog { background:#f4f7f5; }
@@ -98,12 +111,12 @@ class LoginDialog(QDialog):
         brand_layout.setContentsMargins(45, 45, 45, 45)
         brand_layout.setAlignment(Qt.AlignCenter)
         logo = QLabel(); logo.setAlignment(Qt.AlignCenter)
-        self.logo_movie = QMovie(str(Path(__file__).resolve().parent / "assets" / "ShopTill-loading.gif"))
+        self.logo_movie = QMovie(str(_resource_path("assets/ShopTill-loading.gif")))
         self.logo_movie.setScaledSize(QSize(250, 250))
         if self.logo_movie.isValid():
             logo.setMovie(self.logo_movie); self.logo_movie.start()
         else:
-            logo.setPixmap(QPixmap(str(Path(__file__).resolve().parent / "assets" / "ShopTill.png")))
+            logo.setPixmap(QPixmap(str(_resource_path("assets/ShopTill.png"))))
         brand_layout.addWidget(logo)
         title = QLabel("ShopTill"); title.setObjectName("brandTitle"); title.setAlignment(Qt.AlignCenter)
         brand_layout.addWidget(title)
