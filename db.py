@@ -2,6 +2,7 @@
 import configparser
 import os
 import sys
+from decimal import Decimal
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -81,7 +82,7 @@ def _init():
         cur.execute("""CREATE TABLE IF NOT EXISTS products(
             product_id INT AUTO_INCREMENT PRIMARY KEY, barcode VARCHAR(64) NULL UNIQUE,
             name VARCHAR(150) NOT NULL, category VARCHAR(80), company VARCHAR(120),
-            weight DECIMAL(10,3) NULL, unit VARCHAR(10), reorder INT NOT NULL DEFAULT 5,
+            weight DECIMAL(10,3) NULL, unit VARCHAR(10), item_mode VARCHAR(16) NOT NULL DEFAULT 'regular', reorder INT NOT NULL DEFAULT 5,
             created DATETIME DEFAULT CURRENT_TIMESTAMP, INDEX(name))""")
         cur.execute("""CREATE TABLE IF NOT EXISTS batches(
             id INT AUTO_INCREMENT PRIMARY KEY, product_id INT NOT NULL,
@@ -117,6 +118,17 @@ def _init():
             INDEX idx_audit_created(created_at),
             INDEX idx_audit_user(user_id)
         ) ENGINE=InnoDB""")
+        # One-column loose-item migration. Preserve the previous two-column data,
+        # translating it into regular / loose_qty / loose_weight before dropping measure_mode.
+        cur.execute("SHOW COLUMNS FROM products LIKE 'item_mode'")
+        if not cur.fetchone():
+            cur.execute("ALTER TABLE products ADD COLUMN item_mode VARCHAR(16) NOT NULL DEFAULT 'regular'")
+        cur.execute("SHOW COLUMNS FROM products LIKE 'measure_mode'")
+        if cur.fetchone():
+            cur.execute("UPDATE products SET item_mode=CASE WHEN item_mode='loose_weight' OR (item_mode='loose' AND LOWER(COALESCE(measure_mode,'')) IN ('weight','gram','grams','kg')) THEN 'loose_weight' WHEN item_mode='loose' THEN 'loose_qty' ELSE item_mode END")
+            cur.execute("ALTER TABLE products DROP COLUMN measure_mode")
+        else:
+            cur.execute("UPDATE products SET item_mode=CASE WHEN item_mode='loose' THEN 'loose_qty' ELSE item_mode END")
         cur.execute("SHOW COLUMNS FROM batches LIKE 'name'")
         if cur.fetchone():
             _migrate(cur)
@@ -124,7 +136,7 @@ def _init():
         cur.execute(f"""CREATE OR REPLACE VIEW batch_view AS
             SELECT b.id, b.product_id AS pid, {PCODE} AS product_id,
                    COALESCE(p.barcode, {PCODE}) AS barcode, p.barcode AS barcode_raw, p.name, p.category, p.company,
-                   p.weight, p.unit, p.reorder, b.supplier, b.invoice_no, b.batch_code, b.serial_no,
+                   p.weight, p.unit, p.item_mode, p.reorder, b.supplier, b.invoice_no, b.batch_code, b.serial_no,
                    b.qty, b.qty_left, b.buy, b.mrp, b.sell, b.expiry, b.remarks, b.created
             FROM batches b JOIN products p ON p.product_id = b.product_id""")
 
@@ -174,10 +186,10 @@ def add_stock(batch, product=None, product_id=None):
                 taken = cur.fetchone()
                 if taken:
                     raise BarcodeTaken(code(taken["product_id"]), taken["name"])
-            cur.execute("""INSERT INTO products(barcode, name, category, company, weight, unit, reorder)
-                           VALUES(%s,%s,%s,%s,%s,%s,%s)""",
+            cur.execute("""INSERT INTO products(barcode, name, category, company, weight, unit, item_mode, reorder)
+                           VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
                         tuple(product[k] for k in ("barcode", "name", "category", "company", "weight",
-                                                   "unit", "reorder")))
+                                                   "unit", "item_mode", "reorder")))
             product_id = cur.lastrowid
         batch = dict(batch, product_id=product_id)
         cur.execute(f"INSERT INTO batches({','.join(batch)}) VALUES({','.join(['%s'] * len(batch))})",
@@ -217,10 +229,10 @@ def add_many(items):
             if found:
                 pid = found["product_id"]
             else:
-                cur.execute("""INSERT INTO products(barcode, name, category, company, weight, unit, reorder)
-                               VALUES(%s,%s,%s,%s,%s,%s,%s)""",
+                cur.execute("""INSERT INTO products(barcode, name, category, company, weight, unit, item_mode, reorder)
+                               VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
                             tuple(product[k] for k in ("barcode", "name", "category", "company", "weight",
-                                                       "unit", "reorder")))
+                                                       "unit", "item_mode", "reorder")))
                 pid = cur.lastrowid
                 new += 1
             row = dict(batch, product_id=pid)
@@ -260,8 +272,11 @@ def stock(text=""):
 
 def stock_summary():
     return query("""SELECT pid, MAX(product_id) product_id, MAX(barcode) barcode, MAX(barcode_raw) barcode_raw,
-                    MAX(name) name, MAX(category) category, MAX(company) company, MAX(weight) weight, MAX(unit) unit, SUM(qty_left) left_qty,
-                    MIN(reorder) reorder, SUM(qty_left*buy) cost_value, SUM(qty_left*sell) sell_value
+                    MAX(name) name, MAX(category) category, MAX(company) company, MAX(weight) weight, MAX(unit) unit,
+                    MAX(item_mode) item_mode, SUM(qty_left) left_qty,
+                    MIN(reorder) reorder,
+                    SUM(CASE WHEN item_mode='loose_weight' THEN qty_left*buy/100 ELSE qty_left*buy END) cost_value,
+                    SUM(CASE WHEN item_mode='loose_weight' THEN qty_left*sell/100 ELSE qty_left*sell END) sell_value
                     FROM batch_view GROUP BY pid ORDER BY name""")
 
 
@@ -286,8 +301,9 @@ def checkout(lines, customer="", mode="Cash"):
         if any(float(batch.get(k, 0)) < 0 for k in ("buy", "mrp", "sell")):
             raise ValueError("Bill contains an invalid price.")
     with session() as cur:
-        mrp = sum(b["mrp"] * q for b, q in lines)
-        total = sum(b["sell"] * q for b, q in lines)
+        factor = lambda b, q: (Decimal(q) / Decimal(100)) if b.get("item_mode") == "loose_weight" else Decimal(q)
+        mrp = sum(((Decimal(str(b["sell"])) if b.get("item_mode") in ("loose_qty", "loose_weight") else Decimal(str(b["mrp"]))) * factor(b, q) for b, q in lines), Decimal(0))
+        total = sum((Decimal(str(b["sell"])) * factor(b, q) for b, q in lines), Decimal(0))
         cur.execute("INSERT INTO bills(customer,pay_mode,mrp_total,total) VALUES(%s,%s,%s,%s)",
                     (customer, mode, mrp, total))
         bill = cur.lastrowid
@@ -305,10 +321,13 @@ def checkout(lines, customer="", mode="Cash"):
 
 def transactions():
     return query("""SELECT created, 'in' AS kind, batch_code AS ref, name, qty,
-                    buy AS price, qty*buy AS amount, NULL AS profit FROM batch_view
+                    buy AS price, CASE WHEN item_mode='loose_weight' THEN qty*buy/100 ELSE qty*buy END AS amount,
+                    NULL AS profit, item_mode FROM batch_view
                     UNION ALL
                     SELECT bills.created, 'out', CONCAT('#', bills.id), b.name, s.qty,
-                    s.sell, s.sell*s.qty, (s.sell-s.buy)*s.qty
+                    s.sell, CASE WHEN b.item_mode='loose_weight' THEN s.sell*s.qty/100 ELSE s.sell*s.qty END,
+                    CASE WHEN b.item_mode='loose_weight' THEN (s.sell-s.buy)*s.qty/100 ELSE (s.sell-s.buy)*s.qty END,
+                    b.item_mode
                     FROM sale_items s JOIN bills ON bills.id=s.bill_id
                     JOIN batch_view b ON b.id=s.batch_id
                     ORDER BY created DESC LIMIT 2000""")
@@ -316,15 +335,16 @@ def transactions():
 
 def today():
     return query("""SELECT COUNT(DISTINCT bills.id) AS bills,
-                    COALESCE(SUM(s.sell*s.qty),0) AS total,
-                    COALESCE(SUM((s.sell-s.buy)*s.qty),0) AS profit
+                    COALESCE(SUM(CASE WHEN p.item_mode='loose_weight' THEN s.sell*s.qty/100 ELSE s.sell*s.qty END),0) AS total,
+                    COALESCE(SUM(CASE WHEN p.item_mode='loose_weight' THEN (s.sell-s.buy)*s.qty/100 ELSE (s.sell-s.buy)*s.qty END),0) AS profit
                     FROM sale_items s JOIN bills ON bills.id=s.bill_id
+                    JOIN batch_view p ON p.id=s.batch_id
                     WHERE DATE(bills.created)=CURDATE()""")[0]
 
 
 def get_bill(number):
     bill = query("SELECT * FROM bills WHERE id=%s", (number,))
-    items = query("""SELECT b.name, b.weight, b.unit, s.qty, s.mrp, s.sell FROM sale_items s
+    items = query("""SELECT b.name, b.weight, b.unit, b.item_mode, s.qty, s.mrp, s.sell FROM sale_items s
                      JOIN batch_view b ON b.id=s.batch_id WHERE s.bill_id=%s ORDER BY s.id""", (number,))
     return (bill[0] if bill else None), items
 

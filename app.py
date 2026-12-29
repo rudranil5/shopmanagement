@@ -1,6 +1,7 @@
 """Shop Till (Qt): stock and billing, English and Bengali. Run: python app.py"""
 import configparser
 import csv
+import decimal
 import functools
 import html
 import json
@@ -10,7 +11,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QStringListModel, QTimer, QSize
+from PySide6.QtCore import Qt, QStringListModel, QTimer, QSize, QMarginsF
 from PySide6.QtGui import (QBrush, QColor, QFont, QFontDatabase, QKeySequence, QPalette, QShortcut,
                            QTextDocument, QIcon, QPixmap, QMovie)
 from PySide6.QtPrintSupport import QPrintPreviewDialog, QPrinter
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QC
 import db
 import strings
 import auth
+import sales_summary
 from strings import t
 import math
 import time
@@ -29,7 +31,7 @@ import time
 from PySide6.QtCore import (QEasingCurve, QEventLoop, QPointF, QPropertyAnimation,
                             QRectF, QThread, Signal)
 from PySide6.QtGui import (QLinearGradient, QPainter, QPainterPath, QPen,
-                           QRadialGradient)
+                           QRadialGradient, QPageSize, QPageLayout)
 
 
 import os
@@ -82,6 +84,8 @@ KEYS = ["billing", "stockin", "stock", "batches", "trans"]
 FIELDS = ["barcode", "name", "category", "company", "batch_code", "serial_no", "weight", "unit", "qty",
           "buy", "mrp", "sell", "expiry", "reorder", "supplier", "invoice_no", "remarks"]
 PRODUCT_FIELDS = ("barcode", "name", "category", "company", "weight", "unit", "reorder")
+MODE_FIELDS = ("qty", "buy", "mrp", "sell", "reorder")
+COMMON_FIELDS = tuple(k for k in FIELDS if k not in MODE_FIELDS)
 
 QSS = f"""
 QMainWindow, QStackedWidget > QWidget {{ background:#f4f7f5; }}
@@ -99,6 +103,12 @@ QPushButton#seg {{ background:#dcebe4; color:#10261e; padding:9px 22px; }}
 QPushButton#seg:checked {{ background:{GOLD}; color:black; }}
 QLineEdit:read-only {{ background:#e6efea; color:#3d5248; }}
 QAbstractSpinBox {{ background:#fff3c4; padding:2px 4px; }}
+QPushButton#modeChoice {{ background:#e2ebe6; color:#17362a; border:1px solid #c5d4cc; }}
+QPushButton#modeChoice:checked {{ background:{GOLD}; color:#1b241f; border:1px solid #d59a13; }}
+QGroupBox {{ border:1px solid #b9c9c1; border-radius:8px; margin-top:12px; padding:10px; font-weight:700; }}
+QGroupBox#stockModePanel:disabled {{ color:#a4aea8; background:#edf1ee; border-color:#d9e0dc; }}
+QGroupBox#stockModePanel:disabled QLabel {{ color:#a4aea8; }}
+QGroupBox#stockModePanel:disabled QLineEdit, QGroupBox#stockModePanel:disabled QComboBox {{ background:#f2f4f3; color:#aab3ae; border-color:#e0e5e2; }}
 QAbstractSpinBox QLineEdit {{ background:transparent; border:0; padding:0; }}
 """
 
@@ -129,7 +139,52 @@ def when(dt):
 
 
 def wt(row):
-    return f"{plain(row['weight'])} {row['unit']}" if row["weight"] is not None else ""
+    return f"{plain(row['weight'])} {row['unit']}" if row.get("weight") is not None else ""
+
+
+def line_amount(item, entered):
+    """Loose weight prices are per 100 g; entered stock quantity is stored in grams."""
+    factor = Decimal(entered) / Decimal(100) if item.get("item_mode") == "loose_weight" else Decimal(entered)
+    return Decimal(str(item["sell"])) * factor
+
+
+def line_mrp(item, entered):
+    factor = Decimal(entered) / Decimal(100) if item.get("item_mode") == "loose_weight" else Decimal(entered)
+    return Decimal(str(item["mrp"])) * factor
+
+
+def kg_text(grams):
+    value = (Decimal(str(grams)) / Decimal(1000)).quantize(Decimal("0.001"))
+    return format(value.normalize(), "f")
+
+
+def quantity_text(item, amount):
+    """A user-facing stock quantity; weighted values are stored internally as grams."""
+    amount = int(amount)
+    mode = item.get("item_mode", "regular")
+    if mode == "loose_weight":
+        return f"{amount:,} {t('gram_short')} ({kg_text(amount)} {t('kg_short')})"
+    if mode == "loose_qty":
+        return f"{amount:,} {t('piece_short')}"
+    return f"{amount:,} {t('unit_short')}"
+
+
+def price_basis_text(item):
+    mode = item.get("item_mode", "regular")
+    if mode == "loose_weight":
+        return t("price_per_100g")
+    if mode == "loose_qty":
+        return t("price_per_piece")
+    return ""
+
+
+def price_basis_short(item):
+    mode = item.get("item_mode", "regular")
+    if mode == "loose_weight":
+        return t("price_per_100g_short")
+    if mode == "loose_qty":
+        return t("price_per_piece_short")
+    return ""
 
 
 def safe(fn):
@@ -322,7 +377,7 @@ class App(QMainWindow):
         for k, b in enumerate(self.nav):
             b.setChecked(k == i)
         try:
-            (self.scan.setFocus, self.fields["barcode"].setFocus, self.load_stock,
+            (self.scan.setFocus, self.common_fields["barcode"].setFocus, self.load_stock,
              self.load_batches, self.load_trans)[i]()
         except Exception as e:
             logging.getLogger("Dokaan").exception("Unhandled UI action")
@@ -363,7 +418,7 @@ class App(QMainWindow):
         row.addWidget(self.pay)
         row.addStretch()
         v.addLayout(row)
-        self.bill_table = make_table([t(k) for k in ("item", "batch", "qty", "mrp", "price", "amount", "stock_left")])
+        self.bill_table = make_table([t(k) for k in ("item", "batch", "qty_unit", "mrp", "price", "amount", "stock_left")])
         self.bill_table.verticalHeader().setDefaultSectionSize(int(36 * ZOOM))
         head = self.bill_table.horizontalHeader()
         head.setStretchLastSection(False)
@@ -407,7 +462,7 @@ class App(QMainWindow):
             found = {r["pid"]: r["name"] for r in rows}
             if len(found) > 1:
                 raise ValueError(t("e_many", "\n".join(f"{p}  {n}" for p, n in list(found.items())[:8])))
-        self.put(rows, 1, text)
+        self.put(rows, 100 if rows and rows[0].get("item_mode") == "loose_weight" else 1, text)
         self.scan.setFocus()
 
     def choose(self, rows, label):
@@ -416,7 +471,7 @@ class App(QMainWindow):
             self.auto_timer.stop()
             self.completer.popup().hide()
             self.scan.clear()
-            if self.put(rows, 1, label):
+            if self.put(rows, 100 if rows and rows[0].get("item_mode") == "loose_weight" else 1, label):
                 self.edit_qty(self.last_id)
             else:
                 self.scan.setFocus()
@@ -438,9 +493,10 @@ class App(QMainWindow):
                 self.choose(rows, text)
 
     def edit_qty(self, bid):
-        spin = self.bill_table.cellWidget(list(self.bill).index(bid), 2)
-        spin.setFocus()
-        spin.selectAll()
+        spin = self.qty_spinboxes.get(bid)
+        if spin is not None:
+            spin.setFocus()
+            spin.selectAll()
 
     def back_to_scan(self):
         QTimer.singleShot(0, self.scan.setFocus)
@@ -460,7 +516,7 @@ class App(QMainWindow):
         for b, take in plan:  # below the warning level: ask before adding anything
             left = b["qty_left"] - have(b) - take
             if left < b["reorder"] and b["id"] not in self.forced:
-                if not self.confirm_low(b["name"], left, b["reorder"]):
+                if not self.confirm_low(b["name"], left, b["reorder"], b):
                     return False
                 agreed.add(b["id"])
         self.forced |= agreed
@@ -480,7 +536,7 @@ class App(QMainWindow):
             raise ValueError(t("e_notenough", batch["name"]))
         left = batch["qty_left"] - n
         if n > line[1] and left < batch["reorder"] and bid not in self.forced:
-            if self.confirm_low(batch["name"], left, batch["reorder"]):
+            if self.confirm_low(batch["name"], left, batch["reorder"], batch):
                 self.forced.add(bid)
             else:
                 n = line[1]
@@ -497,7 +553,10 @@ class App(QMainWindow):
         box.exec()
         return box.clickedButton() is yes
 
-    def confirm_low(self, name, left, level):
+    def confirm_low(self, name, left, level, item=None):
+        if item is not None:
+            left = quantity_text(item, left)
+            level = quantity_text(item, level)
         return self.ask(t("warn_t"), t("warn_low", name, left, level))
 
     def refresh_suggestions(self):
@@ -513,7 +572,7 @@ class App(QMainWindow):
         for r in rows[:15]:  # one line per batch, so batches with different prices stay apart
             parts = [r["product_id"], r["name"], r["company"], r["batch_code"],
                      f"S/N {r['serial_no']}" if r["serial_no"] else "", money(r["sell"]),
-                     f"{t('left')} {r['qty_left']}"]
+                     f"{t('left')} {quantity_text(r, r['qty_left'])}"]
             label = " · ".join(p for p in parts if p)
             if label in self.sugg_rows:
                 label += f" · #{r['id']}"
@@ -553,7 +612,8 @@ class App(QMainWindow):
     def remove_one(self):
         bid = picked(self.bill_table)
         if bid in self.bill:
-            self.bill[bid][1] -= 1
+            step = 100 if self.bill[bid][0].get("item_mode") == "loose_weight" else 1
+            self.bill[bid][1] = max(0, self.bill[bid][1] - step)
             if self.bill[bid][1] == 0:
                 del self.bill[bid]
         self.draw_bill()
@@ -565,23 +625,47 @@ class App(QMainWindow):
         self.draw_bill()
 
     def draw_bill(self):
-        fill(self.bill_table, [(i, (b["name"], b["batch_code"], q, money(b["mrp"]), money(b["sell"]),
-                                    money(b["sell"] * q), b["qty_left"] - q)) for i, (b, q) in self.bill.items()],
-             right=(3, 5, 6))
+        fill(self.bill_table, [(i, (b["name"], b["batch_code"], quantity_text(b, q),
+                                    ("—" if b.get("item_mode") in ("loose_qty", "loose_weight") else money(line_mrp(b, q))),
+                                    money(b["sell"]) + (f" {price_basis_text(b)}" if price_basis_text(b) else ""),
+                                    money(line_amount(b, q)), quantity_text(b, b["qty_left"] - q)))
+                               for i, (b, q) in self.bill.items()], right=(3, 5, 6))
+        self.qty_spinboxes = {}
+        self.qty_equiv_labels = {}
         for r, (bid, (b, q)) in enumerate(self.bill.items()):
-            qty = QSpinBox()  # the yellow boxes with arrows are the editable cells
+            weight_mode = b.get("item_mode") == "loose_weight"
+            qty_cell = QWidget()
+            qty_layout = QHBoxLayout(qty_cell)
+            qty_layout.setContentsMargins(2, 0, 2, 0)
+            qty_layout.setSpacing(4)
+            qty = QSpinBox()
             qty.setRange(0, b["qty_left"])
-            qty.setMinimumWidth(int(70 * ZOOM))
+            qty.setMinimumWidth(int((120 if weight_mode else 82) * ZOOM))
             qty.setValue(q)
+            qty.setSuffix(" " + t("gram_short" if weight_mode else
+                                  "piece_short" if b.get("item_mode") == "loose_qty" else "unit_short"))
+            qty.setToolTip(t("billing_weight_tooltip") if weight_mode else t("billing_units_tooltip"))
             qty.setKeyboardTracking(False)
             qty.valueChanged.connect(lambda value, i=bid: self.qty_changed(i, value))
             qty.lineEdit().returnPressed.connect(self.back_to_scan)
-            self.bill_table.setCellWidget(r, 2, qty)
+            qty_layout.addWidget(qty)
+            self.qty_spinboxes[bid] = qty
+            if weight_mode:
+                equiv = QLabel(f"({kg_text(q)} {t('kg_short')})")
+                equiv.setStyleSheet("color:#536b60; font-size:9pt;")
+                qty_layout.addWidget(equiv)
+                self.qty_equiv_labels[bid] = equiv
+            self.bill_table.setCellWidget(r, 2, qty_cell)
+
             price = QDoubleSpinBox()
             price.setDecimals(2)
-            price.setMinimumWidth(int(120 * ZOOM))
+            price.setMinimumWidth(int(145 * ZOOM))
             price.setPrefix("₹")
-            price.setRange(0, float(b["mrp"]))
+            basis = price_basis_short(b)
+            if basis:
+                price.setSuffix(" " + basis)
+            price.setRange(0, max(float(b["mrp"]), float(b["sell"]) * 10,
+                                  1000000 if b.get("item_mode") in ("loose_qty", "loose_weight") else 0))
             price.setSingleStep(1)
             price.setValue(float(b["sell"]))
             price.setKeyboardTracking(False)
@@ -592,20 +676,24 @@ class App(QMainWindow):
         self.draw_totals()
 
     def style_row(self, r):
-        b, q = self.bill[list(self.bill)[r]]
-        self.bill_table.item(r, 5).setText(money(b["sell"] * q))
+        bid = list(self.bill)[r]
+        b, q = self.bill[bid]
+        self.bill_table.item(r, 5).setText(money(line_amount(b, q)))
         left = b["qty_left"] - q
         cell = self.bill_table.item(r, 6)
-        cell.setText(str(left))
-        low = left < b["reorder"]  # below the warning level: red
+        cell.setText(quantity_text(b, left))
+        low = left < b["reorder"]
         cell.setForeground(QColor("#c0261d") if low else QBrush())
         cell.setBackground(QColor(STATE["out"]) if low else QBrush())
+        equiv = self.qty_equiv_labels.get(bid)
+        if equiv is not None:
+            equiv.setText(f"({kg_text(q)} {t('kg_short')})")
 
     def draw_totals(self):
-        mrp = sum((b["mrp"] * q for b, q in self.bill.values()), Decimal(0))
-        total = sum((b["sell"] * q for b, q in self.bill.values()), Decimal(0))
+        mrp = sum((line_mrp(b, q) for b, q in self.bill.values()), Decimal(0))
+        total = sum((line_amount(b, q) for b, q in self.bill.values()), Decimal(0))
         pct = (mrp - total) / mrp * 100 if mrp else 0
-        low = [f"{b['name']} ({b['qty_left'] - q})" for b, q in self.bill.values() if b["qty_left"] - q < b["reorder"]]
+        low = [f"{b['name']} ({quantity_text(b, b['qty_left'] - q)})" for b, q in self.bill.values() if b["qty_left"] - q < b["reorder"]]
         self.warn.setText(t("warn_line", ", ".join(low)) if low else "")
         self.saving.setText(f"{t('mrp_total')}: {money(mrp)}\n{t('discount')}: {money(mrp - total)} ({pct:.1f}%)")
         self.payable.setText(money(total))
@@ -639,18 +727,24 @@ class App(QMainWindow):
         rows = ""
         for n, i in enumerate(items, 1):
             size = f" {plain(i['weight'])}{i['unit']}" if i["weight"] is not None else ""
-            rows += (f"<tr><td>{n}</td><td>{esc(i['name'] + size)}</td><td align='center'>{i['qty']}</td>"
-                     f"<td align='right'>{money(i['mrp'])}</td><td align='right'>{money(i['sell'])}</td>"
-                     f"<td align='right'>{money(i['sell'] * i['qty'])}</td></tr>")
+            qty_label = quantity_text(i, i["qty"])
+            amount = line_amount(i, i["qty"])
+            basis = price_basis_text(i)
+            price_label = money(i["sell"]) + (f" {basis}" if basis else "")
+            mrp_label = "—" if i.get("item_mode") in ("loose_qty", "loose_weight", "loose") else money(i["mrp"])
+            rows += (f"<tr><td>{n}</td><td>{esc(i['name'] + size)}</td><td align='center'>{qty_label}</td>"
+                     f"<td align='right'>{mrp_label}</td><td align='right'>{price_label}</td>"
+                     f"<td align='right'>{money(amount)}</td></tr>")
         heads = "".join(f"<th align='{al}'>{t(k) if k else '#'}</th>" for k, al in (
-            ("", "left"), ("item", "left"), ("qty", "center"), ("mrp", "right"), ("price", "right"), ("amount", "right")))
+            ("", "left"), ("item", "left"), ("qty_unit", "center"), ("mrp", "right"), ("price", "right"), ("amount", "right")))
         mrp, total = bill["mrp_total"], bill["total"]
         saved = mrp - total
         pct = saved / mrp * 100 if mrp else 0
         who = f"{t('r_cust')}: {esc(bill['customer'])}" if bill["customer"] else ""
         mode = t(bill["pay_mode"]) if bill["pay_mode"] in ("Cash", "Card", "UPI") else ""
         return f"""
-<h2 align='center' style='margin:0'>{esc(name)}</h2>
+<h1 align='center' style='margin:0; font-size:20pt; font-weight:800'>Dokaan</h1>
+<h3 align='center' style='margin:2px 0 0 0'>{esc(name)}</h3>
 <p align='center' style='margin:0'>{esc(address)}<br>{esc(phone)}</p><hr>
 <table width='100%'><tr><td>{t('r_no')} <b>{bill['id']}</b></td><td align='right'>{when(bill['created'])}</td></tr>
 <tr><td>{who}</td><td align='right'>{t('r_pay')}: {mode}</td></tr></table><hr>
@@ -671,6 +765,10 @@ class App(QMainWindow):
         doc.setDefaultFont(font)
         doc.setHtml(self.receipt_html(bill, items))
         printer = QPrinter(QPrinter.HighResolution)
+        # Standard A4 paper. The document paginates naturally for long receipts.
+        printer.setPageSize(QPageSize(QPageSize.A4))
+        printer.setPageOrientation(QPageLayout.Portrait)
+        printer.setPageMargins(QMarginsF(5, 5, 5, 5), QPageLayout.Millimeter)
         preview = QPrintPreviewDialog(printer, self)  # has a Print button and a printer chooser
         preview.paintRequested.connect(doc.print_)
         preview.resize(900, 700)
@@ -708,39 +806,100 @@ class App(QMainWindow):
         self.pid_label.setStyleSheet("font-weight:700;")
         self.v.addWidget(self.mode_hint)
         self.v.addWidget(self.pid_label)
-        grid = QGridLayout()
+
+        # The three choices retain the existing product modes, while the two
+        # measurement cards below make it obvious which stock inputs are active.
+        mode_row = QHBoxLayout()
+        mode_row.addWidget(QLabel(t("stock_measure_by")))
+        self.item_mode = QComboBox(self)
+        self.item_mode.addItem(t("mode_regular"), "regular")
+        self.item_mode.addItem(t("mode_units"), "loose_qty")
+        self.item_mode.addItem(t("mode_weight"), "loose_weight")
+        self.item_mode.hide()  # state model; the visible segmented buttons are below
+        self.mode_buttons = {}
+        mode_group = QButtonGroup(self)
+        mode_group.setExclusive(True)
+        for index, mode in enumerate(("regular", "loose_qty", "loose_weight")):
+            label = (t("mode_regular"), t("mode_units"), t("mode_weight"))[index]
+            b = QPushButton(label)
+            b.setObjectName("modeChoice")
+            b.setCheckable(True)
+            b.setChecked(index == 0)
+            b.clicked.connect(lambda _=False, m=mode: self.select_item_mode(m))
+            mode_group.addButton(b)
+            mode_row.addWidget(b)
+            self.mode_buttons[mode] = b
+        mode_row.addStretch()
+        self.v.addLayout(mode_row)
+        self.item_mode.currentIndexChanged.connect(self.update_loose_fields)
+
+        # Product details stay separate from the way stock is measured. In
+        # particular, changing to weight mode never overwrites the product Unit.
+        self.common_fields = {}
         self.fields = {}
-        for n, key in enumerate(FIELDS):
+        common_grid = QGridLayout()
+        for n, key in enumerate(COMMON_FIELDS):
             r, c = divmod(n, 3)
             span = 1
-            if key == "remarks":  # one wide box on its own row
-                r, c, span = (len(FIELDS) + 1) // 3, 0, 3
-            grid.addWidget(QLabel(t("f_" + key)), r * 2, c)
+            if key == "remarks":
+                r, c, span = (len(COMMON_FIELDS) + 2) // 3, 0, 3
+            label = QLabel(t("f_" + key))
             if key == "unit":
                 w = QComboBox()
                 w.addItems(["g", "kg", "ml", "L", "pcs"])
             else:
                 w = QLineEdit()
-            grid.addWidget(w, r * 2 + 1, c, 1, span)
-            self.fields[key] = w
-        self.v.addLayout(grid)
+            common_grid.addWidget(label, r * 2, c)
+            common_grid.addWidget(w, r * 2 + 1, c, 1, span)
+            self.common_fields[key] = w
+        self.v.addLayout(common_grid)
+
+        self.mode_fields = {"units": {}, "weight": {}}
+        self.mode_groups = {}
+        mode_layout = QHBoxLayout()
+        definitions = {
+            "units": ("units_section_title", "hint_units_section", {
+                "qty": "qty_units_label", "buy": "buy_units_label", "mrp": "mrp_units_label",
+                "sell": "sell_units_label", "reorder": "reorder_units_label"}),
+            "weight": ("weight_section_title", "hint_weight_section", {
+                "qty": "qty_weight_label", "buy": "buy_weight_label",
+                "sell": "sell_weight_label", "reorder": "reorder_weight_label"}),
+        }
+        for mode_key, (title_key, hint_key, labels) in definitions.items():
+            box = QGroupBox(t(title_key))
+            box.setObjectName("stockModePanel")
+            grid = QGridLayout(box)
+            for n, (field_key, label_key) in enumerate(labels.items()):
+                r, c = divmod(n, 2)
+                grid.addWidget(QLabel(t(label_key)), r * 2, c)
+                w = QLineEdit()
+                grid.addWidget(w, r * 2 + 1, c)
+                self.mode_fields[mode_key][field_key] = w
+            hint = QLabel(t(hint_key))
+            hint.setWordWrap(True)
+            hint.setStyleSheet("color:#536b60; font-weight:400; padding-top:4px;")
+            grid.addWidget(hint, 6, 0, 1, 2)
+            self.mode_groups[mode_key] = box
+            mode_layout.addWidget(box, 1)
+        self.v.addLayout(mode_layout)
+
         self.finders = {}
         self.find_key = "name"
         self.find_timer = QTimer(self)
         self.find_timer.setSingleShot(True)
         self.find_timer.setInterval(150)
         self.find_timer.timeout.connect(self.refresh_products)
-        for key in ("barcode", "name"):  # lists of existing items appear while typing these two
+        for key in ("barcode", "name"):
             model = QStringListModel()
-            comp = QCompleter(model, self.fields[key])
+            comp = QCompleter(model, self.common_fields[key])
             comp.setCaseSensitivity(Qt.CaseInsensitive)
             comp.setCompletionMode(QCompleter.UnfilteredPopupCompletion)
             comp.activated[str].connect(lambda text: QTimer.singleShot(0, lambda: self.pick_product(text)))
-            self.fields[key].setCompleter(comp)
-            self.fields[key].textChanged.connect(lambda _text, k=key: self.typed(k))
+            self.common_fields[key].setCompleter(comp)
+            self.common_fields[key].textChanged.connect(lambda _text, k=key: self.typed(k))
             self.finders[key] = model
-        self.fields["barcode"].returnPressed.connect(self.barcode_enter)
-        self.fields["name"].returnPressed.connect(self.name_enter)
+        self.common_fields["barcode"].returnPressed.connect(self.barcode_enter)
+        self.common_fields["name"].returnPressed.connect(self.name_enter)
         row = QHBoxLayout()
         row.addStretch()
         row.addWidget(button(t("clear_form"), lambda: self.set_mode(self.mode_new)))
@@ -750,30 +909,78 @@ class App(QMainWindow):
         self.v.addStretch()
         self.set_mode(True)
 
+    def select_item_mode(self, mode):
+        index = self.item_mode.findData(mode)
+        if index >= 0:
+            self.item_mode.setCurrentIndex(index)
+
+    def update_loose_fields(self):
+        mode = self.item_mode.currentData()
+        active_panel = "weight" if mode == "loose_weight" else "units"
+        self.mode_groups["units"].setEnabled(active_panel == "units" and (self.mode_new or self.chosen is not None))
+        self.mode_groups["weight"].setEnabled(active_panel == "weight" and (self.mode_new or self.chosen is not None))
+        # MRP applies only to regular, unit-counted goods. Both loose modes
+        # intentionally do not use MRP.
+        if "mrp" in self.mode_fields["units"]:
+            # Disable MRP for loose items without clearing the value. If the user
+            # switches back to Regular, their previously entered MRP is retained.
+            self.mode_fields["units"]["mrp"].setEnabled(mode == "regular" and (self.mode_new or self.chosen is not None))
+        self.fields = dict(self.common_fields)
+        self.fields.update(self.mode_fields[active_panel])
+        can_choose = bool(self.mode_new)
+        for m, b in self.mode_buttons.items():
+            b.setEnabled(can_choose)
+            b.setChecked(m == mode)
+        # Re-apply disabled appearance after mode/record changes.
+        if not (self.mode_new or self.chosen is not None):
+            for box in self.mode_groups.values():
+                box.setEnabled(False)
+
     def set_locked(self, keys, locked):
         for k in keys:
-            w = self.fields[k]
-            w.setEnabled(not locked) if k == "unit" else w.setReadOnly(locked)
+            w = self.fields.get(k)
+            if w is None:
+                continue
+            w.setEnabled(not locked) if isinstance(w, QComboBox) else w.setReadOnly(locked)
 
     def set_mode(self, new):
-        """New item or Existing item; also clears the form. Existing: only the search boxes work until an item is picked."""
+        """New item or Existing item; clears fields and locks entry until selection."""
         self.mode_new = new
         self.chosen = None
         self.seg[new].setChecked(True)
-        self.set_locked(FIELDS, False)
-        for k, w in self.fields.items():
-            w.setCurrentText("g") if k == "unit" else w.clear()
+        for w in self.common_fields.values():
+            if isinstance(w, QComboBox):
+                w.setCurrentText("g")
+                w.setEnabled(True)
+            else:
+                w.clear()
+                w.setReadOnly(False)
+        for mode_map in self.mode_fields.values():
+            for w in mode_map.values():
+                w.clear()
+                w.setReadOnly(False)
+                w.setEnabled(True)
+        self.item_mode.setCurrentIndex(0)
+        self.update_loose_fields()
         for model in self.finders.values():
             model.setStringList([])
         if not new:
-            self.set_locked([k for k in FIELDS if k not in ("barcode", "name")], True)
+            for key, w in self.common_fields.items():
+                if key not in ("barcode", "name"):
+                    w.setEnabled(False) if isinstance(w, QComboBox) else w.setReadOnly(True)
+            for mode_map in self.mode_fields.values():
+                for w in mode_map.values():
+                    w.setReadOnly(True)
+                    w.setEnabled(False)
         self.save_btn.setEnabled(new)
         self.mode_hint.setText(t("hint_new" if new else "hint_old"))
         self.pid_label.setText("")
-        self.fields["barcode"].setFocus()
+        self.common_fields["barcode"].setFocus()
 
     def set_field(self, key, value):
-        w = self.fields[key]
+        w = self.fields.get(key)
+        if w is None:
+            return
         if key == "unit":
             w.setCurrentText(value or "g")
         else:
@@ -808,21 +1015,36 @@ class App(QMainWindow):
     def use_product(self, row):
         """An existing item was chosen: fill in its details, lock them, and open the batch fields."""
         self.chosen = row
+        mode = row.get("item_mode", "regular")
+        self.item_mode.setCurrentIndex(max(0, self.item_mode.findData(mode)))
+        self.update_loose_fields()
+        self.item_mode.setEnabled(False)
         for k in PRODUCT_FIELDS:
             self.set_field(k, row[k])
         last = db.last_batch(row["product_id"])
-        if last:  # the buying details of its latest batch are a good starting point
+        if last:
             for k in ("supplier", "buy", "mrp", "sell"):
                 self.set_field(k, last[k])
-        self.set_locked(FIELDS, False)
+        self.update_loose_fields()
+        for w in self.common_fields.values():
+            if isinstance(w, QComboBox):
+                w.setEnabled(True)
+            else:
+                w.setReadOnly(False)
+        for mode_map in self.mode_fields.values():
+            for w in mode_map.values():
+                w.setReadOnly(False)
+                w.setEnabled(True)
         self.set_locked(PRODUCT_FIELDS, True)
+        if "mrp" in self.fields and mode != "regular":
+            self.fields["mrp"].setEnabled(False)
         self.save_btn.setEnabled(True)
         self.pid_label.setText(t("pid_is", row["code"]))
         self.fields["qty"].setFocus()
 
     @safe
     def barcode_enter(self):
-        text = self.fields["barcode"].text().strip()
+        text = self.common_fields["barcode"].text().strip()
         if self.chosen is not None:
             return self.fields["qty"].setFocus()
         if not self.mode_new and text in self.find_rows:
@@ -831,7 +1053,7 @@ class App(QMainWindow):
         if self.mode_new:
             if row:
                 raise ValueError(t("e_dupe", row["code"], row["name"]))
-            self.fields["name"].setFocus()
+            self.common_fields["name"].setFocus()
         elif row:
             self.use_product(row)
         else:
@@ -839,31 +1061,49 @@ class App(QMainWindow):
 
     @safe
     def name_enter(self):
-        text = self.fields["name"].text().strip()
+        text = self.common_fields["name"].text().strip()
         if not self.mode_new and self.chosen is None and text in self.find_rows:
             self.use_product(self.find_rows[text])
         else:
-            self.fields["category"].setFocus()
+            self.common_fields["category"].setFocus()
 
     def parse_stock(self, d):
         """Checks one stock entry (form or CSV row, all text) and returns (product, batch)."""
         if not d["name"]:
             raise ValueError(t("e_name"))
-        if not d["qty"].isdecimal() or int(d["qty"]) < 1:
+        item_mode = self.item_mode.currentData()
+        try:
+            entered_qty = Decimal(str(d.get("qty", "")).strip())
+            if not entered_qty.is_finite() or entered_qty <= 0:
+                raise InvalidOperation
+            if item_mode != "loose_weight" and entered_qty != entered_qty.to_integral_value():
+                raise InvalidOperation
+        except (InvalidOperation, ValueError):
             raise ValueError(t("e_qty"))
-        if d["reorder"] and not d["reorder"].isdecimal():
-            raise ValueError(t("e_num", d["reorder"]))
-        qty = int(d["qty"])
-        prices = {k: num(d[k]) for k in ("buy", "mrp", "sell")}
-        if prices["sell"] > prices["mrp"]:
+        try:
+            if d.get("reorder", "").strip():
+                reorder_value = Decimal(d["reorder"])
+                if not reorder_value.is_finite() or reorder_value < 0:
+                    raise InvalidOperation
+            else:
+                reorder_value = Decimal(5)
+        except (InvalidOperation, ValueError):
+            raise ValueError(t("e_num", d.get("reorder", "")))
+        # Weight stock is entered in kg and stored in grams so billing can deduct grams.
+        qty = int((entered_qty * Decimal(1000)).to_integral_value()) if item_mode == "loose_weight" else int(entered_qty)
+        reorder = int((reorder_value * Decimal(1000)).to_integral_value()) if item_mode == "loose_weight" else int(reorder_value)
+        prices = {k: num(d.get(k, "0") or "0") for k in ("buy", "mrp", "sell")}
+        if item_mode in ("loose_qty", "loose_weight"):
+            prices["mrp"] = Decimal("0.00")
+        elif prices["sell"] > prices["mrp"]:
             raise ValueError(t("e_mrp"))
         try:
             expiry = date.fromisoformat(d["expiry"]) if d["expiry"] else None
         except ValueError:
             raise ValueError(t("e_date"))
         product = dict(barcode=d["barcode"] or None, name=d["name"], category=d["category"],
-                       company=d["company"], weight=num(d["weight"], "0.001", True), unit=d["unit"] or "g",
-                       reorder=int(d["reorder"] or 5))
+                       company=d["company"], weight=num(d.get("weight", ""), "0.001", True),
+                       unit=(d.get("unit") or "g"), item_mode=item_mode, reorder=reorder)
         batch = dict(supplier=d["supplier"], invoice_no=d["invoice_no"], serial_no=d["serial_no"], qty=qty,
                      qty_left=qty, expiry=expiry, remarks=d["remarks"], **prices,
                      batch_code=d["batch_code"] or f"B{datetime.now():%y%m%d%H%M%S}")
@@ -873,13 +1113,16 @@ class App(QMainWindow):
     def save_stock(self):
         if not self.mode_new and self.chosen is None:
             raise ValueError(t("e_pick"))
-        d = {k: (w.currentText() if k == "unit" else w.text().strip()) for k, w in self.fields.items()}
+        d = {k: (w.currentText() if isinstance(w, QComboBox) else w.text().strip())
+             for k, w in self.fields.items()}
         product, batch = self.parse_stock(d)
         if self.mode_new:
             taken = db.find_product_exact(product["barcode"]) if product["barcode"] else None
             if taken:
                 raise ValueError(t("e_dupe", taken["code"], taken["name"]))
             same = db.same_product(product["name"], product["company"])
+            if same and same.get("item_mode", "regular") != product["item_mode"]:
+                raise ValueError(t("e_mode_mismatch", same["code"]))
             if same and self.ask(t("warn_same_t"), t("warn_same", same["code"]), True):
                 pid = db.add_stock(batch, product_id=same["product_id"])
             else:
@@ -889,8 +1132,9 @@ class App(QMainWindow):
                     raise ValueError(t("e_dupe", *e.args))
         else:
             pid = db.add_stock(batch, product_id=self.chosen["product_id"])
+        added_quantity = quantity_text(product, batch["qty"])
         self.set_mode(self.mode_new)
-        QMessageBox.information(self, t("saved"), t("added", batch["qty"], d["name"], pid))
+        QMessageBox.information(self, t("saved"), t("added", added_quantity, d["name"], pid))
 
     @safe
     def save_template(self):
@@ -971,10 +1215,11 @@ class App(QMainWindow):
                 continue
             left = int(r["left_qty"])
             state = "out" if left == 0 else "low" if left < r["reorder"] else "ok"
+            left_display = quantity_text(r, left)
             flagged += state != "ok"
             cost += r["cost_value"]
             rows.append((r["product_id"], (r["product_id"], r["barcode_raw"] or "", r["name"], r["category"] or "",
-                                           r["company"] or "", wt(r), left, money(r["cost_value"]),
+                                           r["company"] or "", wt(r), left_display, money(r["cost_value"]),
                                            money(r["sell_value"]), t(state)), state))
         fill(self.stock_table, rows)
         if self.user["role"] == "admin":
@@ -1003,8 +1248,9 @@ class App(QMainWindow):
         self.batch_rows = {r["id"]: r for r in db.stock(self.b_search.text().strip())}
         fill(self.batch_table, [(i, (r["product_id"], r["barcode_raw"] or "", r["name"], r["company"] or "",
                                      r["batch_code"], r["serial_no"] or "", when(r["created"]),
-                                     r["supplier"] or "", r["invoice_no"] or "", r["expiry"] or "", r["qty"],
-                                     r["qty_left"], money(r["buy"]), money(r["mrp"]), money(r["sell"]),
+                                     r["supplier"] or "", r["invoice_no"] or "", r["expiry"] or "",
+                                     quantity_text(r, r["qty"]), quantity_text(r, r["qty_left"]),
+                                     money(r["buy"]), money(r["mrp"]), money(r["sell"]),
                                      r["remarks"] or ""),
                                  "out" if r["qty_left"] == 0 else "low" if r["qty_left"] < r["reorder"] else "")
                                 for i, r in self.batch_rows.items()])
@@ -1015,11 +1261,13 @@ class App(QMainWindow):
         if bid is None:
             return
         row = self.batch_rows[bid]
-        text, ok = QInputDialog.getText(self, t("setprice"), t("askprice", row["name"], money(row["mrp"])))
+        basis = price_basis_text(row)
+        prompt = t("askprice_basis", row["name"], basis) if basis else t("askprice", row["name"], money(row["mrp"]))
+        text, ok = QInputDialog.getText(self, t("setprice"), prompt)
         if not ok:
             return
         price = num(text)
-        if price > row["mrp"]:
+        if row.get("item_mode") not in ("loose_qty", "loose_weight") and price > row["mrp"]:
             raise ValueError(t("e_mrp"))
         db.execute("UPDATE batches SET sell=%s WHERE id=%s", (price, bid))
         db.audit(None, "batch_price_changed", f"batch_id={bid}")
@@ -1058,7 +1306,7 @@ class App(QMainWindow):
             want = "out"  # employee must not see purchase costs / margin history
         self.trans_rows = [r for r in db.transactions() if want in (None, r["kind"])]
         fill(self.trans_table, [(n, (when(r["created"]), t("in" if r["kind"] == "in" else "out_t"), r["ref"],
-                                     r["name"], r["qty"], money(r["price"]), money(r["amount"]),
+                                     r["name"], quantity_text(r, r["qty"]), money(r["price"]), money(r["amount"]),
                                      "" if r["profit"] is None else money(r["profit"])))
                                 for n, r in enumerate(self.trans_rows)])
 
@@ -1444,6 +1692,14 @@ def show_monthly_developer_credit(parent=None):
         logging.getLogger("Dokaan").exception("Could not save monthly developer credit date")
 
 
+class _CloudReportingWorker(QThread):
+    """Runs cloud uploads off the GUI thread; failures never block Dokaan."""
+    def run(self):
+        sales_summary.run_uploads(
+            db, APP_DATA, CONFIG_FILE, APP_DATA / "log.txt"
+        )
+
+
 def main():
     _setup_logging()
     sys.excepthook = _exception_hook
@@ -1515,6 +1771,23 @@ def main():
         window.setWindowIcon(QIcon(str(icon_path)))
     window.showMaximized()
     logging.getLogger("Dokaan").info("Main window opened for role=%s", user["role"])
+
+    # Cloud reporting is optional and runs in the background. Retry every 6 hours.
+    cloud_worker = {"thread": None}
+
+    def start_cloud_reporting():
+        thread = cloud_worker["thread"]
+        if thread is not None and thread.isRunning():
+            return
+        worker = _CloudReportingWorker()
+        cloud_worker["thread"] = worker  # retain the QThread object
+        worker.start()
+
+    cloud_retry_timer = QTimer()
+    cloud_retry_timer.timeout.connect(start_cloud_reporting)
+    cloud_retry_timer.start(6 * 60 * 60 * 1000)
+    QTimer.singleShot(5000, start_cloud_reporting)
+
     app.exec()
 
 

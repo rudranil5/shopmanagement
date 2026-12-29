@@ -1,7 +1,7 @@
 """Texts in English and Bengali."""
 from pathlib import Path
 
-VERSION = 12  # app.py, db.py and strings.py must come from the same download
+VERSION = 13  # app.py, db.py and strings.py must come from the same download
 
 LANG_FILE = Path.home() / ".shoptill_lang"
 LANG = 1 if LANG_FILE.exists() and LANG_FILE.read_text().strip() == "bn" else 0
@@ -209,4 +209,52 @@ T.update(
     login_confirm=("Confirm password", "পাসওয়ার্ড নিশ্চিত করুন"),
     login_username=("Username", "ইউজারনেম"),
     login_start_hint=("Manage your shop with confidence.", "নিশ্চিন্তে আপনার দোকান পরিচালনা করুন।"),
+)
+
+# Unit-aware stock entry, billing, and receipt labels.
+T.update(
+    stock_measure_by=("Choose how this stock is measured:", "স্টক কীভাবে মাপবেন, তা বেছে নিন:"),
+    mode_regular=("Regular item (with MRP)", "সাধারণ পণ্য (MRP সহ)"),
+    mode_units=("Loose item — units / pieces", "খোলা পণ্য — ইউনিট / পিস ধরে"),
+    mode_weight=("Loose item — by weight", "খোলা পণ্য — ওজন ধরে"),
+    units_section_title=("UNITS / PIECES STOCK", "ইউনিট / পিস অনুযায়ী স্টক"),
+    weight_section_title=("WEIGHT STOCK", "ওজন অনুযায়ী স্টক"),
+    qty_units_label=("Total pieces / units purchased", "মোট কত পিস / ইউনিট কিনেছেন"),
+    buy_units_label=("Buying price per piece / unit (₹)", "প্রতি পিস / ইউনিট কেনার দাম (₹)"),
+    mrp_units_label=("MRP per piece / unit (₹)", "প্রতি পিস / ইউনিটের MRP (₹)"),
+    sell_units_label=("Selling price per piece / unit (₹)", "প্রতি পিস / ইউনিট বিক্রির দাম (₹)"),
+    reorder_units_label=("Low-stock alert at (pieces / units)", "স্টক সতর্কতার সীমা (পিস / ইউনিট)"),
+    qty_weight_label=("Total weight purchased (kg)", "মোট কেনা ওজন (কেজি)"),
+    buy_weight_label=("Buying price per 100 g (₹)", "প্রতি ১০০ গ্রাম কেনার দাম (₹)"),
+    sell_weight_label=("Selling price per 100 g (₹)", "প্রতি ১০০ গ্রাম বিক্রির দাম (₹)"),
+    reorder_weight_label=("Low-stock alert at (kg)", "স্টক সতর্কতার সীমা (কেজি)"),
+    hint_units_section=(
+        "Enter the total number bought (for example, 200 eggs). Prices are entered per piece / unit. "
+        "Regular items use MRP; loose pieces do not.",
+        "মোট যত পিস / ইউনিট কিনেছেন লিখুন (যেমন ২০০টি ডিম)। কেনা ও বিক্রির দাম প্রতি পিস / ইউনিট হিসেবে লিখুন। "
+        "সাধারণ পণ্যে MRP দিতে হবে, খোলা পিসের পণ্যে MRP লাগবে না।"),
+    hint_weight_section=(
+        "Enter the total weight in kilograms (for example, 200 kg). Enter buying and selling prices per 100 g. "
+        "Billing is entered in grams; 1,000 g = 1 kg.",
+        "মোট কেনা ওজন কেজিতে লিখুন (যেমন ২০০ কেজি)। কেনা ও বিক্রির দাম প্রতি ১০০ গ্রাম হিসেবে লিখুন। "
+        "বিল করার সময় গ্রাম লিখবেন; ১,০০০ গ্রাম = ১ কেজি।"),
+    qty_unit=("Qty / unit", "পরিমাণ / একক"),
+    gram_short=("g", "গ্রাম"), kg_short=("kg", "কেজি"),
+    piece_short=("pcs", "পিস"), unit_short=("units", "ইউনিট"),
+    price_per_100g=("per 100 g", "প্রতি ১০০ গ্রাম"),
+    price_per_piece=("per piece", "প্রতি পিস"),
+    price_per_100g_short=("/100 g", "/১০০ গ্রাম"),
+    price_per_piece_short=("/pc", "/পিস"),
+    billing_weight_tooltip=("Enter weight in grams. The kg equivalent is shown beside it.",
+                            "ওজন গ্রামে লিখুন। পাশে কেজির হিসাবও দেখানো হবে।"),
+    billing_units_tooltip=("Enter the number of pieces / units.", "কত পিস / ইউনিট বিক্রি হচ্ছে, তা লিখুন।"),
+    hint_qty=("The quantity field shows pcs for piece-based items. Weight-based items are entered in grams, with the kg equivalent shown beside the field.",
+              "পিসের পণ্যে পরিমাণ পিস হিসেবে দেখাবে। ওজনের পণ্যে গ্রাম লিখুন; পাশে কেজির হিসাবও দেখানো হবে।"),
+    hint_qty_staff=("The quantity field shows the unit used for each item: pcs or grams (with kg equivalent).",
+                    "প্রতিটি পণ্যের পরিমাণ তার এককসহ দেখাবে: পিস অথবা গ্রাম (পাশে কেজির হিসাবসহ)।"),
+    e_qty=("Enter a whole number of pieces / units, or a positive weight in kg.",
+           "পিস / ইউনিটের ক্ষেত্রে পূর্ণসংখ্যা এবং ওজনের ক্ষেত্রে কেজিতে শূন্যের বেশি সংখ্যা লিখুন।"),
+    askprice_basis=("New selling price for {0} ({1})", "{0}-এর নতুন বিক্রির দাম ({1})"),
+    e_mode_mismatch=("{0} already exists with a different stock measurement. Choose Existing item and add stock there.",
+                     "{0} পণ্যটি আগে থেকেই অন্য মাপের পদ্ধতিতে রয়েছে। 'আগের পণ্য' বেছে নিয়ে সেখানেই স্টক যোগ করুন।"),
 )
