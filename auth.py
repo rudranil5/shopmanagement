@@ -1,4 +1,4 @@
-"""ShopTill local authentication, user administration and manual DB recovery."""
+"""Dokaan local authentication, user administration and manual DB recovery."""
 import configparser
 import hashlib
 import hmac
@@ -138,7 +138,7 @@ class _AuthWorker(QThread):
             self.succeeded.emit(user)
         except Exception as exc:
             import logging
-            logging.getLogger("ShopTill").exception("Login/account setup failed")
+            logging.getLogger("Dokaan").exception("Login/account setup failed")
             self.failed.emit(str(exc))
 
 
@@ -307,7 +307,7 @@ class LoginDialog(QDialog):
         brand_lay.addWidget(logo_lbl)
         brand_lay.addSpacing(14)
 
-        self._brand_title = QLabel("ShopTill")
+        self._brand_title = QLabel("Dokaan")
         self._brand_title.setObjectName("brandTitle")
         self._brand_title.setAlignment(Qt.AlignCenter)
         brand_lay.addWidget(self._brand_title)
@@ -509,7 +509,7 @@ class LoginDialog(QDialog):
     def _apply_texts(self):
         L = strings.t
         bn = strings.LANG == 1
-        self.setWindowTitle("ShopTill — " + (L("login_create") if self.first_run else L("login_welcome")))
+        self.setWindowTitle("Dokaan — " + (L("login_create") if self.first_run else L("login_welcome")))
         # Dynamic label avoids the import-time toggle bug in strings.py
         self._lang_btn.setText("English" if bn else "বাংলা")
         self._brand_tag.setText(L("login_start_hint"))
@@ -776,19 +776,19 @@ class ChangePasswordDialog(QDialog):
             salt, digest = _password_hash(self.new.text())
             db.execute("UPDATE app_users SET password_salt=%s,password_hash=%s WHERE user_id=%s", (salt, digest, self.user["user_id"]))
             db.audit(self.user["user_id"], "password_changed", "")
-            QMessageBox.information(self, "ShopTill", "Password changed successfully.")
+            QMessageBox.information(self, "Dokaan", "Password changed successfully.")
             self.accept()
         except Exception as exc:
             import logging
-            logging.getLogger("ShopTill").exception("Authentication or account operation failed")
-            QMessageBox.warning(self, "ShopTill", str(exc))
+            logging.getLogger("Dokaan").exception("Authentication or account operation failed")
+            QMessageBox.warning(self, "Dokaan", str(exc))
 
 
 class UserManager(QDialog):
     def __init__(self, current_user, parent=None):
         super().__init__(parent)
         self.current_user = current_user
-        self.setWindowTitle("ShopTill — User accounts")
+        self.setWindowTitle("Dokaan — User accounts")
         self.resize(600, 360)
         root = QVBoxLayout(self)
         self.table = QTableWidget(0, 4)
@@ -831,7 +831,7 @@ class UserManager(QDialog):
                 create_user(name.text(), pw.text(), role.currentData(), self.current_user["user_id"])
                 self.reload()
             except Exception as exc:
-                QMessageBox.warning(self, "ShopTill", str(exc))
+                QMessageBox.warning(self, "Dokaan", str(exc))
 
     def reset_password(self):
         r = self.table.currentRow()
@@ -839,7 +839,7 @@ class UserManager(QDialog):
             return
         uid = int(self.table.item(r, 3).text())
         if uid == self.current_user["user_id"]:
-            QMessageBox.information(self, "ShopTill", "Use Change password for your own account.")
+            QMessageBox.information(self, "Dokaan", "Use Change password for your own account.")
             return
         password, ok = QInputDialog.getText(self, "Reset password", "Temporary password:", QLineEdit.Password)
         if not ok:
@@ -848,11 +848,11 @@ class UserManager(QDialog):
             salt, digest = _password_hash(password)
             db.execute("UPDATE app_users SET password_salt=%s,password_hash=%s WHERE user_id=%s", (salt, digest, uid))
             db.audit(self.current_user["user_id"], "password_reset", f"user_id={uid}")
-            QMessageBox.information(self, "ShopTill", "Password reset. Give the temporary password to the employee securely.")
+            QMessageBox.information(self, "Dokaan", "Password reset. Give the temporary password to the employee securely.")
         except Exception as exc:
             import logging
-            logging.getLogger("ShopTill").exception("Authentication or account operation failed")
-            QMessageBox.warning(self, "ShopTill", str(exc))
+            logging.getLogger("Dokaan").exception("Authentication or account operation failed")
+            QMessageBox.warning(self, "Dokaan", str(exc))
 
     def toggle_selected(self):
         r = self.table.currentRow()
@@ -860,13 +860,13 @@ class UserManager(QDialog):
             return
         uid = int(self.table.item(r, 3).text())
         if uid == self.current_user["user_id"]:
-            QMessageBox.warning(self, "ShopTill", "You cannot disable your own active session.")
+            QMessageBox.warning(self, "Dokaan", "You cannot disable your own active session.")
             return
         active = self.table.item(r, 2).text() == "Yes"
         if active and self.table.item(r, 1).text() == "admin":
             admins = db.query("SELECT COUNT(*) AS n FROM app_users WHERE role='admin' AND is_active=1")[0]["n"]
             if admins <= 1:
-                QMessageBox.warning(self, "ShopTill", "At least one active administrator must remain.")
+                QMessageBox.warning(self, "Dokaan", "At least one active administrator must remain.")
                 return
         db.execute("UPDATE app_users SET is_active=%s WHERE user_id=%s", (0 if active else 1, uid))
         db.audit(self.current_user["user_id"], "user_status_changed", f"user_id={uid}; active={not active}")
@@ -882,7 +882,7 @@ def backup_database(parent=None):
     cfg = configparser.ConfigParser(interpolation=None)
     cfg.read(db.CONFIG_FILE, encoding="utf-8")
     s = cfg["mysql"]
-    path, _ = QFileDialog.getSaveFileName(parent, "Save encrypted database backup", "ShopTill-backup.stbak", "Encrypted ShopTill backup (*.stbak)")
+    path, _ = QFileDialog.getSaveFileName(parent, "Save encrypted database backup", "Dokaan-backup.stbak", "Encrypted Dokaan backup (*.stbak)")
     if not path:
         return
     password, ok = QInputDialog.getText(parent, "Encrypt backup", "Backup encryption password:", QLineEdit.Password)
@@ -896,7 +896,7 @@ def backup_database(parent=None):
            "--single-transaction", "--routines", "--triggers", s["database"]]
     temp_path = None
     try:
-        with tempfile.NamedTemporaryFile(prefix="shoptill-", suffix=".sql", delete=False) as output:
+        with tempfile.NamedTemporaryFile(prefix="dokaan-", suffix=".sql", delete=False) as output:
             temp_path = output.name
             result = subprocess.run(cmd, stdout=output, stderr=subprocess.PIPE, env=env, check=False)
         if result.returncode:
@@ -910,11 +910,11 @@ def backup_database(parent=None):
         if temp_path:
             Path(temp_path).unlink(missing_ok=True)
     db.audit(parent.user["user_id"], "database_backup", f"file={Path(path).name}")
-    QMessageBox.information(parent, "ShopTill", "Encrypted backup completed. Keep the backup password separately; it cannot be recovered.")
+    QMessageBox.information(parent, "Dokaan", "Encrypted backup completed. Keep the backup password separately; it cannot be recovered.")
 
 
 def restore_database(parent=None):
-    path, _ = QFileDialog.getOpenFileName(parent, "Restore encrypted database backup", "", "Encrypted ShopTill backup (*.stbak)")
+    path, _ = QFileDialog.getOpenFileName(parent, "Restore encrypted database backup", "", "Encrypted Dokaan backup (*.stbak)")
     if not path:
         return
     answer = QMessageBox.warning(parent, "Restore database", "This will replace data in the configured database and may overwrite current records. Make a fresh backup first. Continue?", QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
@@ -925,7 +925,7 @@ def restore_database(parent=None):
         return
     raw = Path(path).read_bytes()
     if len(raw) < 23 or raw[:6] != b"STBAK1":
-        raise ValueError("This is not a valid ShopTill encrypted backup.")
+        raise ValueError("This is not a valid Dokaan encrypted backup.")
     try:
         sql_bytes = Fernet(_backup_key(password, raw[6:22])).decrypt(raw[22:])
     except InvalidToken:
@@ -938,7 +938,7 @@ def restore_database(parent=None):
     cmd = [executable, "--host", s["host"], "--port", s["port"], "--user", s["user"], s["database"]]
     temp_path = None
     try:
-        with tempfile.NamedTemporaryFile(prefix="shoptill-restore-", suffix=".sql", delete=False) as source:
+        with tempfile.NamedTemporaryFile(prefix="dokaan-restore-", suffix=".sql", delete=False) as source:
             temp_path = source.name
             source.write(sql_bytes)
         if os.name != "nt":
@@ -951,13 +951,13 @@ def restore_database(parent=None):
         if temp_path:
             Path(temp_path).unlink(missing_ok=True)
     db.audit(parent.user["user_id"], "database_restore", f"file={Path(path).name}")
-    QMessageBox.information(parent, "ShopTill", "Database restore completed. Restart ShopTill if data does not refresh.")
+    QMessageBox.information(parent, "Dokaan", "Database restore completed. Restart Dokaan if data does not refresh.")
 
 
 class AuditViewer(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("ShopTill — Security audit log")
+        self.setWindowTitle("Dokaan — Security audit log")
         self.resize(850, 480)
         layout = QVBoxLayout(self)
         table = QTableWidget(0, 4)

@@ -3,6 +3,7 @@ import configparser
 import csv
 import functools
 import html
+import json
 import re
 import sys
 from datetime import date, datetime
@@ -16,7 +17,7 @@ from PySide6.QtPrintSupport import QPrintPreviewDialog, QPrinter
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QComboBox, QCompleter, QDoubleSpinBox, QFileDialog, QFrame,
                                QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
                                QLineEdit, QMainWindow, QMessageBox, QPushButton, QSpinBox, QStackedWidget,
-                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QSplashScreen)
+                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QSplashScreen, QDialog)
 
 import db
 import strings
@@ -52,6 +53,11 @@ APP_DATA = Path(os.getenv("APPDATA", Path.home())) / "ShopTill"
 APP_DATA.mkdir(parents=True, exist_ok=True)
 
 CONFIG_FILE = APP_DATA / "config.ini"
+
+# Update this value for every public Dokaan release.
+APP_VERSION = "1.0.0"
+DEVELOPER_NAME = "Rudrdanil"
+DEVELOPER_EMAIL = "e.camerapid@gmail.com"
 
 if not CONFIG_FILE.exists():
     shutil.copy2(resource_path("config.ini"), CONFIG_FILE)
@@ -132,8 +138,8 @@ def safe(fn):
         try:
             fn(self)
         except Exception as e:
-            logging.getLogger("ShopTill").exception("Unhandled UI action")
-            QMessageBox.critical(self, "ShopTill", f"{e}\n\nDetails were saved to log.txt.")
+            logging.getLogger("Dokaan").exception("Unhandled UI action")
+            QMessageBox.critical(self, "Dokaan", f"{e}\n\nDetails were saved to log.txt.")
     return run
 
 
@@ -206,7 +212,7 @@ class App(QMainWindow):
     def __init__(self, user):
         super().__init__()
         self.user = user
-        self.setWindowTitle(f"ShopTill — {user['username']} ({user['role'].title()})")
+        self.setWindowTitle(f"Dokaan — {user['username']} ({user['role'].title()})")
         self.bill = {}  # lines of the bill being made: batch id -> [copy of batch row, qty]
         self.forced = set()  # lines the seller agreed to sell below the warning level
         self.last_id = None  # the line added last
@@ -226,7 +232,7 @@ class App(QMainWindow):
         side.setObjectName("side")
         side.setFixedWidth(int(210 * ZOOM))
         sl = QVBoxLayout(side)
-        title = QLabel("ShopTill")
+        title = QLabel("Dokaan")
         title.setStyleSheet("color:white; font-size:20pt; font-weight:700; padding:12px 6px;")
         sl.addWidget(title)
         self.nav = []
@@ -284,7 +290,7 @@ class App(QMainWindow):
         auth.ChangePasswordDialog(self.user, self).exec()
 
     def logout(self):
-        if QMessageBox.question(self, "Logout", "Log out of ShopTill now?", QMessageBox.Yes | QMessageBox.No) == QMessageBox.Yes:
+        if QMessageBox.question(self, "Logout", "Log out of Dokaan now?", QMessageBox.Yes | QMessageBox.No) == QMessageBox.Yes:
             db.audit(self.user["user_id"], "logout", "")
             QApplication.quit()
 
@@ -309,7 +315,7 @@ class App(QMainWindow):
 
     def show_page(self, i):
         if self.user["role"] != "admin" and i in (1, 3):
-            QMessageBox.warning(self, "ShopTill", "Administrator permission is required for this section.")
+            QMessageBox.warning(self, "Dokaan", "Administrator permission is required for this section.")
             return
         self.cur = i
         self.stack.setCurrentIndex(i)
@@ -319,8 +325,8 @@ class App(QMainWindow):
             (self.scan.setFocus, self.fields["barcode"].setFocus, self.load_stock,
              self.load_batches, self.load_trans)[i]()
         except Exception as e:
-            logging.getLogger("ShopTill").exception("Unhandled UI action")
-            QMessageBox.critical(self, "ShopTill", f"{e}\n\nDetails were saved to log.txt.")
+            logging.getLogger("Dokaan").exception("Unhandled UI action")
+            QMessageBox.critical(self, "Dokaan", f"{e}\n\nDetails were saved to log.txt.")
 
     # ---------- Billing ----------
     def build_billing(self):
@@ -415,8 +421,8 @@ class App(QMainWindow):
             else:
                 self.scan.setFocus()
         except Exception as e:
-            logging.getLogger("ShopTill").exception("Unhandled UI action")
-            QMessageBox.critical(self, "ShopTill", f"{e}\n\nDetails were saved to log.txt.")
+            logging.getLogger("Dokaan").exception("Unhandled UI action")
+            QMessageBox.critical(self, "Dokaan", f"{e}\n\nDetails were saved to log.txt.")
             self.scan.setFocus()
 
     def pick_suggestion(self, text):
@@ -1092,11 +1098,11 @@ def _setup_logging():
         root.addHandler(handler)
     else:
         handler.close()
-    logging.getLogger("ShopTill").info("ShopTill started; log file: %s", log_file)
+    logging.getLogger("Dokaan").info("Dokaan started; log file: %s", log_file)
 
 
 def _exception_hook(exc_type, exc_value, exc_tb):
-    logging.getLogger("ShopTill").critical("Uncaught application exception",
+    logging.getLogger("Dokaan").critical("Uncaught application exception",
                                           exc_info=(exc_type, exc_value, exc_tb))
     sys.__excepthook__(exc_type, exc_value, exc_tb)
 
@@ -1128,7 +1134,7 @@ class ModernSplashScreen(QWidget):
         self._pulse = 0.0
         self._bar_pos = 0.0
         self._finishing = False
-        self._status = "Starting ShopTill"
+        self._status = "Starting Dokaan"
         self._fade_anim = None
 
         margin = 22
@@ -1221,7 +1227,7 @@ class ModernSplashScreen(QWidget):
         title_font.setWeight(QFont.Bold)
         p.setFont(title_font)
         p.setPen(QColor("#ffffff"))
-        p.drawText(QRectF(card.left(), cy + 74, card.width(), 38), Qt.AlignCenter, "ShopTill")
+        p.drawText(QRectF(card.left(), cy + 74, card.width(), 38), Qt.AlignCenter, "Dokaan")
 
         sub_font = QFont()
         sub_font.setPixelSize(13)
@@ -1252,7 +1258,7 @@ class ModernSplashScreen(QWidget):
         if not self._finishing:
             dots = "." * (int(t_now * 2.5) % 4)
             if t_now < 1.2:
-                base = "Starting ShopTill"
+                base = "Starting Dokaan"
             elif t_now < 3.0:
                 base = "Connecting to database"
             else:
@@ -1336,12 +1342,114 @@ class ModernSplashScreen(QWidget):
                    Qt.AlignCenter, self._status)
 
 
+def show_monthly_developer_credit(parent=None):
+    """Show the developer credit page once per calendar month per installation."""
+    month_key = date.today().strftime("%Y-%m")
+    marker_file = APP_DATA / "monthly_credit.json"
+
+    try:
+        saved = json.loads(marker_file.read_text(encoding="utf-8")) if marker_file.exists() else {}
+        if saved.get("shown_month") == month_key:
+            return
+    except (OSError, ValueError, TypeError):
+        # A missing or damaged marker should not prevent the application opening.
+        pass
+
+    dialog = QDialog(parent)
+    dialog.setWindowTitle("About Dokaan")
+    dialog.setWindowIcon(QIcon(str(resource_path("assets/ShopTill.ico"))))
+    dialog.setFixedWidth(470)
+    dialog.setStyleSheet("""
+        QDialog { background:#f4f7f5; }
+        QFrame#creditCard { background:#ffffff; border:1px solid #d5e2db; border-radius:16px; }
+        QLabel#creditBrand { color:#0f5c43; font-size:27px; font-weight:800; }
+        QLabel#creditVersion { color:#63786e; font-size:13px; }
+        QLabel#creditHeading { color:#183b2c; font-size:17px; font-weight:700; }
+        QLabel#creditDeveloper { color:#0f5c43; font-size:20px; font-weight:800; }
+        QLabel#creditEmail { color:#1769aa; font-size:14px; }
+        QLabel#creditThanks { color:#63786e; font-size:12px; }
+        QPushButton { background:#0f5c43; color:white; border:0; border-radius:8px;
+                      padding:10px 28px; font-weight:700; min-width:100px; }
+        QPushButton:hover { background:#0a4432; }
+    """)
+
+    outer = QVBoxLayout(dialog)
+    outer.setContentsMargins(22, 22, 22, 22)
+    card = QFrame()
+    card.setObjectName("creditCard")
+    layout = QVBoxLayout(card)
+    layout.setContentsMargins(28, 26, 28, 24)
+    layout.setSpacing(12)
+    layout.setAlignment(Qt.AlignHCenter)
+
+    logo_path = resource_path("assets/ShopTill.png")
+    if logo_path.is_file():
+        logo = QLabel()
+        logo.setAlignment(Qt.AlignCenter)
+        pixmap = QPixmap(str(logo_path))
+        if not pixmap.isNull():
+            logo.setPixmap(pixmap.scaled(92, 92, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            layout.addWidget(logo)
+
+    brand = QLabel("Dokaan")
+    brand.setObjectName("creditBrand")
+    brand.setAlignment(Qt.AlignCenter)
+    layout.addWidget(brand)
+
+    version = QLabel(f"Version {APP_VERSION}")
+    version.setObjectName("creditVersion")
+    version.setAlignment(Qt.AlignCenter)
+    layout.addWidget(version)
+
+    layout.addSpacing(8)
+    heading = QLabel("Developed and maintained by")
+    heading.setObjectName("creditHeading")
+    heading.setAlignment(Qt.AlignCenter)
+    layout.addWidget(heading)
+
+    developer = QLabel(DEVELOPER_NAME)
+    developer.setObjectName("creditDeveloper")
+    developer.setAlignment(Qt.AlignCenter)
+    layout.addWidget(developer)
+
+    email = QLabel(DEVELOPER_EMAIL)
+    email.setObjectName("creditEmail")
+    email.setTextInteractionFlags(Qt.TextSelectableByMouse)
+    email.setAlignment(Qt.AlignCenter)
+    layout.addWidget(email)
+
+    layout.addSpacing(8)
+    thanks = QLabel("Thank you for using Dokaan.")
+    thanks.setObjectName("creditThanks")
+    thanks.setAlignment(Qt.AlignCenter)
+    layout.addWidget(thanks)
+    outer.addWidget(card)
+
+    close_button = QPushButton("Continue")
+    close_button.clicked.connect(dialog.accept)
+    outer.addWidget(close_button, alignment=Qt.AlignCenter)
+
+    dialog.exec()
+
+    # Record the month after the page has been dismissed, so it appears once
+    # per calendar month and does not interrupt every subsequent launch.
+    try:
+        marker_file.write_text(
+            json.dumps({"shown_month": month_key}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        if os.name != "nt":
+            os.chmod(marker_file, 0o600)
+    except OSError:
+        logging.getLogger("Dokaan").exception("Could not save monthly developer credit date")
+
+
 def main():
     _setup_logging()
     sys.excepthook = _exception_hook
     app = QApplication(sys.argv)
-    app.setApplicationName("ShopTill")
-    app.setOrganizationName("ShopTill")
+    app.setApplicationName("Dokaan")
+    app.setOrganizationName("Dokaan")
     icon_path = resource_path("assets/ShopTill.ico")
     if icon_path.exists():
         app.setWindowIcon(QIcon(str(icon_path)))
@@ -1395,17 +1503,18 @@ def main():
         if not user:
             return
         db.CURRENT_USER_ID = user["user_id"]
+        show_monthly_developer_credit()
     except Exception as error:
         if splash:
             splash.close()
-        logging.getLogger("ShopTill").exception("Startup/login failure")
+        logging.getLogger("Dokaan").exception("Startup/login failure")
         QMessageBox.critical(None, t("dberr"), f"{error}\n\n{t('dbhelp')}\n\nSee log.txt for details.")
         return
     window = App(user)
     if icon_path.exists():
         window.setWindowIcon(QIcon(str(icon_path)))
     window.showMaximized()
-    logging.getLogger("ShopTill").info("Main window opened for role=%s", user["role"])
+    logging.getLogger("Dokaan").info("Main window opened for role=%s", user["role"])
     app.exec()
 
 

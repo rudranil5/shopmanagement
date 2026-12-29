@@ -112,7 +112,7 @@ T.update(barcode=("Barcode", "বারকোড"), import_csv=("Import CSV", "C
          e_pid=("Product ID {0} does not exist.", "প্রোডাক্ট আইডি {0} পাওয়া যায়নি।"))
 
 T.update(
-    login_title=("Sign in to Shop Till", "ShopTill-এ লগ ইন করুন"),
+    login_title=("Sign in to Dokaan", "Dokaan-এ লগ ইন করুন"),
     login_hint=("Enter your username and password.", "ইউজারনেম ও পাসওয়ার্ড লিখে লগ ইন করুন।"),
     username=("Username", "ইউজারনেম"), password=("Password", "পাসওয়ার্ড"),
     confirm_pw=("Repeat password", "পাসওয়ার্ড আবার লিখুন"), login_btn=("Sign in", "লগ ইন"),
@@ -123,7 +123,7 @@ T.update(
     setup_title=("Create the owner account", "মালিকের অ্যাকাউন্ট তৈরি করুন"),
     setup_hint=("This is the first start. Choose a username and a strong password for the shop owner. "
                 "There is no default password.",
-                "ShopTill প্রথমবার চালু হয়েছে। মালিকের জন্য একটি ইউজারনেম ও পাসওয়ার্ড তৈরি করুন। আগে থেকে কোনও পাসওয়ার্ড দেওয়া নেই।"),
+                "Dokaan প্রথমবার চালু হয়েছে। মালিকের জন্য একটি ইউজারনেম ও পাসওয়ার্ড তৈরি করুন। আগে থেকে কোনও পাসওয়ার্ড দেওয়া নেই।"),
     e_pw_short=("The password needs at least 10 characters, including a letter and a number, and must not be "
                 "a common password or the username.",
                 "পাসওয়ার্ডের জন্য কোনও নির্দিষ্ট নিয়ম নেই। আপনার পছন্দমতো পাসওয়ার্ড লিখুন।"),
@@ -167,8 +167,8 @@ T.update(
                   "ব্যাকআপ রিস্টোর করলে বর্তমান সব স্টক, বিল ও বিক্রির তথ্য মুছে ব্যাকআপের তথ্য বসবে। নিশ্চিত করতে RESTORE লিখুন।"),
     restore_word=("Confirmation", "নিশ্চিত করুন"), restored=("Backup restored.", "ব্যাকআপ রিস্টোর হয়েছে।"),
     e_restore_word=("Type RESTORE exactly to continue.", "চালিয়ে যেতে ঠিক RESTORE লিখুন।"),
-    e_backup=("Could not open the backup: wrong password, or the file is damaged or not a Shop Till backup.",
-              "ব্যাকআপ খোলা যাচ্ছে না। পাসওয়ার্ড ভুল হতে পারে, ফাইলটি নষ্ট হতে পারে অথবা এটি ShopTill-এর ব্যাকআপ নয়।"),
+    e_backup=("Could not open the backup: wrong password, or the file is damaged or not a Dokaan backup.",
+              "ব্যাকআপ খোলা যাচ্ছে না। পাসওয়ার্ড ভুল হতে পারে, ফাইলটি নষ্ট হতে পারে অথবা এটি Dokaan-এর ব্যাকআপ নয়।"),
     sum_stock_staff=("Products: {0}   |   Low or out: {1}", "পণ্য: {0}টি   |   স্টক কম বা শেষ: {1}টি"),
     hint_qty_staff=("Change the yellow Qty box with the arrows or by typing (Qty 0 removes the item).",
                     "হলুদ রঙের পরিমাণের ঘরে তীর চিহ্ন দিয়ে অথবা সরাসরি লিখে পরিমাণ বদলান। পরিমাণ ০ করলে পণ্যটি বিল থেকে বাদ যাবে।"),

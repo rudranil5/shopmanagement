@@ -43,10 +43,10 @@ IF THE APP SAYS IT CANNOT OPEN THE DATABASE (the message shows the error number)
   Anything else: send the full message to your developer.
 
 MAKE THE .EXE (Windows)
-  pyinstaller --noconsole --name ShopTill --add-data "fonts;fonts" app.py
+  pyinstaller --noconsole --name Dokaan --add-data "fonts;fonts" app.py
   (on Linux write "fonts:fonts" instead of "fonts;fonts")
-  copy config.ini dist\ShopTill\
-  Copy the dist\ShopTill folder to the shop computer. Python is not needed there,
+  copy config.ini dist\Dokaan\
+  Copy the dist\Dokaan folder to the shop computer. Python is not needed there,
   but the database server must be installed and steps 1 to 3 done.
 
 MORE THAN ONE COUNTER
@@ -54,7 +54,7 @@ MORE THAN ONE COUNTER
   config.ini to that computer's address and create the 'shop' user for those addresses.
 
 BACKUP (do this often)
-  Use the administrator-only Backup database button in ShopTill. It creates an
+  Use the administrator-only Backup database button in Dokaan. It creates an
   encrypted .stbak file. Choose any backup encryption password and keep it separately; it cannot be recovered.
   Restore using the administrator-only Restore database button. Make a fresh backup first.
 
@@ -116,8 +116,8 @@ SECURITY AND ACCOUNTS
   stock and transaction history, but cannot use stock-in or batch/price management.
   Passwords are stored as salted PBKDF2-HMAC-SHA256 hashes, not plaintext. There is no
   minimum-length or character-complexity rule: users may choose any password.
-  The active config file is %APPDATA%\ShopTill\config.ini on Windows, or
-  ~/ShopTill/config.ini on Linux. Keep its permissions restricted; it contains the DB password.
+  The active config file remains %APPDATA%\ShopTill\config.ini on Windows, or
+  ~/ShopTill/config.ini on Linux (kept this way to preserve existing installations). Keep its permissions restricted; it contains the DB password.
   Backups contain sensitive business data. Store them encrypted and restrict access.
   The audit log is an application-level record, not tamper-proof against a database administrator.
   Do not expose the MySQL/MariaDB server to the public internet.
@@ -128,25 +128,25 @@ SECURITY AND ACCOUNTS
 - First administrator setup explains that usernames must contain at least 3 characters.
 - Administrator tools are grouped under **Admin Control**.
 - The application icon is in `assets/ShopTill.ico`; the splash image is `assets/ShopTill.png`.
-- Application errors are recorded in `log.txt` inside the ShopTill application data folder:
-  - Windows: `%APPDATA%\\ShopTill\\log.txt`
-  - Linux: `~/ShopTill/log.txt`
+- Application errors are recorded in `log.txt` inside the Dokaan application data folder:
+  - Windows: `%APPDATA%\\Dokaan\\log.txt`
+  - Linux: `~/Dokaan/log.txt`
 - Keep the `assets` and `fonts` folders beside the application source, or include them in the packaged build.
 
 ### Build with PyInstaller
 Windows:
 ```powershell
-pyinstaller --clean --noconfirm --windowed --onedir --name ShopTill --collect-all PySide6 --add-data "config.ini;." --add-data "fonts;fonts" --add-data "assets;assets" --icon "assets\\ShopTill.ico" app.py
+pyinstaller --clean --noconfirm --windowed --onedir --name Dokaan --collect-all PySide6 --add-data "config.ini;." --add-data "fonts;fonts" --add-data "assets;assets" --icon "assets\\Dokaan.ico" app.py
 ```
 Linux:
 ```bash
-pyinstaller --clean --noconfirm --windowed --onedir --name ShopTill --collect-all PySide6 --add-data "config.ini:." --add-data "fonts:fonts" --add-data "assets:assets" --icon "assets/ShopTill.ico" app.py
+pyinstaller --clean --noconfirm --windowed --onedir --name Dokaan --collect-all PySide6 --add-data "config.ini:." --add-data "fonts:fonts" --add-data "assets:assets" --icon "assets/ShopTill.ico" app.py
 ```
 
 
 UI UPDATE (v4)
   - The sign-in window opens maximized and uses a two-panel layout.
-  - The ShopTill loading GIF is shown during startup and on the sign-in screen.
+  - The Dokaan loading GIF is shown during startup and on the sign-in screen.
   - Administrator actions are grouped under one collapsible Admin Control option.
   - Admin Control, Change password, Logout and the language toggle are at the bottom of the sidebar.
   - Login and sidebar labels support English and Bengali.
