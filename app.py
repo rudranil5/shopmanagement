@@ -22,6 +22,13 @@ import db
 import strings
 import auth
 from strings import t
+import math
+import time
+
+from PySide6.QtCore import (QEasingCurve, QEventLoop, QPointF, QPropertyAnimation,
+                            QRectF, QThread, Signal)
+from PySide6.QtGui import (QLinearGradient, QPainter, QPainterPath, QPen,
+                           QRadialGradient)
 
 
 import os
@@ -1094,6 +1101,241 @@ def _exception_hook(exc_type, exc_value, exc_tb):
     sys.__excepthook__(exc_type, exc_value, exc_tb)
 
 
+
+class _DbInitWorker(QThread):
+    done = Signal()
+    failed = Signal(object)
+
+    def run(self):
+        try:
+            db.init()
+            self.done.emit()
+        except Exception as exc:
+            self.failed.emit(exc)
+
+
+class ModernSplashScreen(QWidget):
+    """Low-CPU splash screen: static shadow, gradient, glow and logo are cached once."""
+
+    def __init__(self, logo_path=None):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.SplashScreen)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setFixedSize(460, 390)
+
+        self._logo = QPixmap(str(logo_path)) if logo_path and Path(logo_path).exists() else QPixmap()
+        self._start_t = time.monotonic()
+        self._angle = 0.0
+        self._pulse = 0.0
+        self._bar_pos = 0.0
+        self._finishing = False
+        self._status = "Starting ShopTill"
+        self._fade_anim = None
+
+        margin = 22
+        self._card = QRectF(margin, margin, self.width() - margin * 2, self.height() - margin * 2)
+        self._cx = self._card.center().x()
+        self._cy = self._card.top() + 118
+        self._ring = QRectF(self._cx - 66, self._cy - 66, 132, 132)
+        self._inner_ring = self._ring.adjusted(8, 8, -8, -8)
+        bar_w = self._card.width() - 96
+        self._bar_rect = QRectF(self._cx - bar_w / 2, self._card.bottom() - 78, bar_w, 6)
+
+        self._status_font = QFont()
+        self._status_font.setPixelSize(13)
+        self._status_font.setWeight(QFont.DemiBold)
+
+        # Build the static background layer once so paintEvent only redraws moving arcs/pill/text.
+        self._bg_cache = self._build_background_cache()
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(33)  # ~30 FPS (roughly half the ticks of 60 FPS)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            self.move(screen.availableGeometry().center() - self.rect().center())
+        self.setWindowOpacity(0.0)
+
+    def _build_background_cache(self):
+        dpr = self.devicePixelRatioF()
+        pix = QPixmap(round(self.width() * dpr), round(self.height() * dpr))
+        pix.setDevicePixelRatio(dpr)
+        pix.fill(Qt.transparent)
+
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+
+        card = self._card
+        cx, cy = self._cx, self._cy
+
+        # Soft layered drop shadow (drawn once)
+        for i in range(10, 0, -1):
+            alpha = int(18 * (1 - i / 11))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(4, 24, 17, alpha))
+            p.drawRoundedRect(card.adjusted(-i, -i + 4, i, i + 4), 22 + i * 0.4, 22 + i * 0.4)
+
+        # Emerald gradient card surface
+        bg = QLinearGradient(card.topLeft(), card.bottomRight())
+        bg.setColorAt(0.0, QColor("#0b4a37"))
+        bg.setColorAt(0.55, QColor("#0f5c43"))
+        bg.setColorAt(1.0, QColor("#083627"))
+        p.setBrush(bg)
+        p.setPen(QPen(QColor(242, 176, 30, 110), 1.3))
+        p.drawRoundedRect(card, 22, 22)
+
+        # Soft warm radial glow behind logo badge (drawn once)
+        glow_r = 98.0
+        glow = QRadialGradient(QPointF(cx, cy), glow_r)
+        glow.setColorAt(0.0, QColor(242, 176, 30, 56))
+        glow.setColorAt(1.0, QColor(242, 176, 30, 0))
+        p.setPen(Qt.NoPen)
+        p.setBrush(glow)
+        p.drawEllipse(QPointF(cx, cy), glow_r, glow_r)
+
+        # Static track ring behind orbiting arc
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(255, 255, 255, 28), 3.0))
+        p.drawEllipse(self._ring)
+
+        # Circular logo badge + crisp icon
+        badge = QRectF(cx - 50, cy - 50, 100, 100)
+        p.setBrush(QColor("#0a4230"))
+        p.setPen(QPen(QColor(255, 255, 255, 30), 1.0))
+        p.drawEllipse(badge)
+
+        if not self._logo.isNull():
+            p.save()
+            clip = QPainterPath()
+            clip.addEllipse(badge.adjusted(4, 4, -4, -4))
+            p.setClipPath(clip)
+            scaled = self._logo.scaled(74, 74, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            p.drawPixmap(int(cx - scaled.width() / 2), int(cy - scaled.height() / 2), scaled)
+            p.restore()
+
+        # Brand title, subtitle and developer credit (pixel sizes stay consistent across ZOOM settings)
+        title_font = QFont()
+        title_font.setPixelSize(32)
+        title_font.setWeight(QFont.Bold)
+        p.setFont(title_font)
+        p.setPen(QColor("#ffffff"))
+        p.drawText(QRectF(card.left(), cy + 74, card.width(), 38), Qt.AlignCenter, "ShopTill")
+
+        sub_font = QFont()
+        sub_font.setPixelSize(13)
+        p.setFont(sub_font)
+        p.setPen(QColor("#cfe3da"))
+        p.drawText(QRectF(card.left(), cy + 112, card.width(), 22), Qt.AlignCenter, "Stock & Billing System")
+
+        credit_font = QFont()
+        credit_font.setPixelSize(11)
+        p.setFont(credit_font)
+        p.setPen(QColor(190, 214, 204, 165))
+        p.drawText(QRectF(card.left(), card.bottom() - 34, card.width(), 20), Qt.AlignCenter, "Developed by Rudranil")
+
+        # Empty progress bar track
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(7, 42, 31, 210))
+        p.drawRoundedRect(self._bar_rect, 3, 3)
+
+        p.end()
+        return pix
+
+    def _tick(self):
+        t_now = time.monotonic() - self._start_t
+        self._angle = (t_now * 210.0) % 360.0
+        self._pulse = 0.5 + 0.5 * math.sin(t_now * 3.0)
+        self._bar_pos = 0.5 + 0.5 * math.sin(t_now * 2.8 - math.pi / 2)
+
+        if not self._finishing:
+            dots = "." * (int(t_now * 2.5) % 4)
+            if t_now < 1.2:
+                base = "Starting ShopTill"
+            elif t_now < 3.0:
+                base = "Connecting to database"
+            else:
+                base = "Almost ready"
+            self._status = f"{base}{dots}"
+        self.update()
+
+    def show_with_fade(self):
+        self.show()
+        self._fade_anim = QPropertyAnimation(self, b"windowOpacity", self)
+        self._fade_anim.setDuration(220)
+        self._fade_anim.setStartValue(0.0)
+        self._fade_anim.setEndValue(1.0)
+        self._fade_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._fade_anim.start()
+
+    def finish_and_close(self, on_done):
+        if not self.isVisible():
+            self._timer.stop()
+            on_done()
+            return
+        self._finishing = True
+        self._status = "Ready!"
+        self.update()
+
+        def _fade_out():
+            if not self.isVisible():
+                self._timer.stop()
+                on_done()
+                return
+            if self._fade_anim is not None:
+                self._fade_anim.stop()
+            self._fade_anim = QPropertyAnimation(self, b"windowOpacity", self)
+            self._fade_anim.setDuration(220)
+            self._fade_anim.setStartValue(self.windowOpacity())
+            self._fade_anim.setEndValue(0.0)
+            self._fade_anim.setEasingCurve(QEasingCurve.InCubic)
+            self._fade_anim.finished.connect(lambda: (self._timer.stop(), self.close(), on_done()))
+            self._fade_anim.start()
+
+        QTimer.singleShot(150, _fade_out)
+
+    def closeEvent(self, event):
+        self._timer.stop()
+        if self._fade_anim is not None:
+            self._fade_anim.stop()
+        super().closeEvent(event)
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+
+        # Single blit for shadow, card gradient, glow, badge, logo, static text and bar track
+        p.drawPixmap(0, 0, self._bg_cache)
+
+        # Dynamic orbiting gold arc(s)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor("#f2b01e"), 3.8, Qt.SolidLine, Qt.RoundCap))
+        span = 360.0 if self._finishing else (85.0 + 45.0 * self._pulse)
+        p.drawArc(self._ring, int(-self._angle * 16), int(-span * 16))
+
+        if not self._finishing:
+            p.setPen(QPen(QColor(255, 224, 138, 95), 2.0, Qt.SolidLine, Qt.RoundCap))
+            p.drawArc(self._inner_ring, int((self._angle * 1.45) * 16), int(55 * 16))
+
+        # Dynamic progress bar fill / sliding pill
+        bar = self._bar_rect
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#f2b01e"))
+        if self._finishing:
+            p.drawRoundedRect(bar, 3, 3)
+        else:
+            pill_w = bar.width() * 0.34
+            pill_x = bar.left() + (bar.width() - pill_w) * self._bar_pos
+            p.drawRoundedRect(QRectF(pill_x, bar.top(), pill_w, bar.height()), 3, 3)
+
+        # Dynamic status text
+        p.setFont(self._status_font)
+        p.setPen(QColor("#f2b01e"))
+        p.drawText(QRectF(self._card.left(), self._card.bottom() - 62, self._card.width(), 22),
+                   Qt.AlignCenter, self._status)
+
+
 def main():
     _setup_logging()
     sys.excepthook = _exception_hook
@@ -1119,37 +1361,36 @@ def main():
     font.setPointSizeF(10 * ZOOM)
     app.setFont(font)
     app.setStyleSheet(QSS)
-    splash = QWidget(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
-    splash.setFixedSize(440, 390)
-    splash.setStyleSheet("background:#0f5c43; border:2px solid #f2b01e; border-radius:18px;")
-    splash_layout = QVBoxLayout(splash)
-    splash_layout.setContentsMargins(25, 22, 25, 22)
-    splash_logo = QLabel()
-    splash_logo.setAlignment(Qt.AlignCenter)
-    splash_movie = QMovie(str(resource_path("assets/ShopTill-loading.gif")))
-    splash_movie.setScaledSize(QSize(210, 210))
-    if splash_movie.isValid():
-        splash_logo.setMovie(splash_movie)
-        splash_movie.start()
-    else:
-        splash_logo.setPixmap(QPixmap(str(resource_path("assets/ShopTill.png"))).scaled(
-            210, 210, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-    splash_layout.addWidget(splash_logo, 1)
-    splash_title = QLabel("ShopTill")
-    splash_title.setAlignment(Qt.AlignCenter)
-    splash_title.setStyleSheet("color:#ffffff; font-size:30px; font-weight:700; border:0;")
-    splash_layout.addWidget(splash_title)
-    splash_credit = QLabel("Developed by Rudranil  •  Starting...")
-    splash_credit.setAlignment(Qt.AlignCenter)
-    splash_credit.setStyleSheet("color:#f2b01e; font-size:11pt; border:0;")
-    splash_layout.addWidget(splash_credit)
-    screen = app.primaryScreen().availableGeometry()
-    splash.move(screen.center() - splash.rect().center())
-    splash.show()
-    app.processEvents()
+    splash = ModernSplashScreen(resource_path("assets/ShopTill.png"))
     try:
-        db.init()
+        started = time.monotonic()
+        min_display_ms = 600  # set to 0 for instant transition on fast PCs
+        loop = QEventLoop()
+        state = {"error": None}
+        worker = _DbInitWorker()
+
+        def on_done():
+            wait_ms = max(0, min_display_ms - int((time.monotonic() - started) * 1000))
+            QTimer.singleShot(wait_ms, lambda: splash.finish_and_close(loop.quit))
+
+        def on_failed(exc):
+            state["error"] = exc
+            loop.quit()
+
+        worker.done.connect(on_done)
+        worker.failed.connect(on_failed)
+        splash.show_with_fade()
+        worker.start()
+        loop.exec()
+        worker.wait()
+
+        if state["error"] is not None:
+            raise state["error"]
+
         splash.close()
+        splash.deleteLater()
+        splash = None
+
         user = auth.login()
         if not user:
             return
