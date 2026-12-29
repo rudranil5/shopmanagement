@@ -1702,6 +1702,11 @@ class _CloudReportingWorker(QThread):
 
 def main():
     _setup_logging()
+    # Generate one persistent installation identifier even before cloud reporting is configured.
+    try:
+        sales_summary.ensure_app_id(APP_DATA)
+    except Exception:
+        logging.getLogger("Dokaan").exception("Could not initialize installation app_id")
     sys.excepthook = _exception_hook
     app = QApplication(sys.argv)
     app.setApplicationName("Dokaan")

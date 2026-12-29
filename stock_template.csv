@@ -1,0 +1,2 @@
+﻿product_id,barcode,name,category,company,batch_code,serial_no,weight,unit,qty,buy,mrp,sell,expiry,reorder,supplier,invoice_no,remarks
+,8901234,Sample soap,Care,Lux,B1,,100,g,24,20,30,28,2027-12-31,5,Rahim Traders,INV-1,
