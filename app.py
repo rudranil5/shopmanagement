@@ -28,10 +28,12 @@ from strings import t
 import math
 import time
 
-from PySide6.QtCore import (QEasingCurve, QEventLoop, QPointF, QPropertyAnimation,
-                            QRectF, QThread, Signal)
-from PySide6.QtGui import (QLinearGradient, QPainter, QPainterPath, QPen,
-                           QRadialGradient, QPageSize, QPageLayout)
+from PySide6.QtCore import (QEasingCurve, QEvent, QEventLoop, QPointF,
+                            QPropertyAnimation, QRectF, QThread, Signal,
+                            QVariantAnimation)
+from PySide6.QtGui import (QConicalGradient, QLinearGradient, QPainter,
+                           QPainterPath, QPen, QRadialGradient, QPageSize,
+                           QPageLayout)
 
 
 import os
@@ -1356,60 +1358,122 @@ def _exception_hook(exc_type, exc_value, exc_tb):
 
 
 
-class _DbInitWorker(QThread):
-    done = Signal()
+def _splash_check_path(progress, cx, cy, size):
+    """Draw a smooth vector checkmark path for progress in [0, 1]."""
+    t_val = max(0.0, min(1.0, float(progress)))
+    p1 = QPointF(cx - size * 0.44, cy + size * 0.04)
+    p2 = QPointF(cx - size * 0.12, cy + size * 0.36)
+    p3 = QPointF(cx + size * 0.48, cy - size * 0.34)
+    path = QPainterPath()
+    if t_val <= 0.0:
+        return path
+    path.moveTo(p1)
+    split = 0.38
+    if t_val <= split:
+        k = t_val / split
+        path.lineTo(p1.x() + (p2.x() - p1.x()) * k, p1.y() + (p2.y() - p1.y()) * k)
+    else:
+        path.lineTo(p2)
+        k = min(1.0, (t_val - split) / (1.0 - split))
+        path.lineTo(p2.x() + (p3.x() - p2.x()) * k, p2.y() + (p3.y() - p2.y()) * k)
+    return path
+
+
+class _StartupWorker(QThread):
+    """Runs DB init and preloads active users off the GUI thread."""
+    stage = Signal(int, str, float)
+    done = Signal(bool, object)
     failed = Signal(object)
 
     def run(self):
         try:
+            self.stage.emit(0, "Initializing Dokaan", 0.24)
             db.init()
-            self.done.emit()
+            self.stage.emit(1, "Loading user accounts", 0.68)
+            first_run = not auth.has_users()
+            users = []
+            if not first_run:
+                users = db.query(
+                    "SELECT username, role FROM app_users WHERE is_active=1 ORDER BY username"
+                )
+            self.stage.emit(2, "Preparing login screen", 0.94)
+            self.done.emit(first_run, users)
         except Exception as exc:
             self.failed.emit(exc)
 
 
-class ModernSplashScreen(QWidget):
-    """Low-CPU splash screen: static shadow, gradient, glow and logo are cached once."""
+class DokaanSplash(QWidget):
+    """High-polish emerald-and-gold splash with cached static layer (~40 FPS during startup)."""
 
     def __init__(self, logo_path=None):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.SplashScreen)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setFixedSize(460, 390)
+        self.setFixedSize(520, 430)
 
         self._logo = QPixmap(str(logo_path)) if logo_path and Path(logo_path).exists() else QPixmap()
         self._start_t = time.monotonic()
         self._angle = 0.0
         self._pulse = 0.0
-        self._bar_pos = 0.0
+        self._prog = 0.06
+        self._target_prog = 0.24
+        self._stage_idx = 0
+        self._status = "Initializing Dokaan"
         self._finishing = False
-        self._status = "Starting Dokaan"
-        self._fade_anim = None
+        self._complete_t = 0.0
+        self._ripple_t = 0.0
+        self._base_pos = None
+        self._stopped = False
+        self._anims = []
+        self._timers = []
 
-        margin = 22
+        # Deterministic pre-seeded golden micro-particles orbiting the badge
+        self._particles = tuple(
+            (i * 0.6283, 62.0 + (i % 3) * 18.0, 1.5 + (i % 3) * 0.7,
+             0.55 + (i % 4) * 0.16, 0.35 + (i % 2) * 0.28)
+            for i in range(10)
+        )
+
+        margin = 26
         self._card = QRectF(margin, margin, self.width() - margin * 2, self.height() - margin * 2)
         self._cx = self._card.center().x()
-        self._cy = self._card.top() + 118
-        self._ring = QRectF(self._cx - 66, self._cy - 66, 132, 132)
-        self._inner_ring = self._ring.adjusted(8, 8, -8, -8)
-        bar_w = self._card.width() - 96
-        self._bar_rect = QRectF(self._cx - bar_w / 2, self._card.bottom() - 78, bar_w, 6)
+        self._cy = self._card.top() + 124
+        self._ring = QRectF(self._cx - 72, self._cy - 72, 144, 144)
+        self._inner_ring = self._ring.adjusted(9, 9, -9, -9)
+        self._dial_r = 82.0
+        bar_w = self._card.width() - 108
+        self._bar_rect = QRectF(self._cx - bar_w / 2.0, self._card.bottom() - 94, bar_w, 7)
 
         self._status_font = QFont()
         self._status_font.setPixelSize(13)
         self._status_font.setWeight(QFont.DemiBold)
+        self._pct_font = QFont()
+        self._pct_font.setPixelSize(11)
+        self._pct_font.setWeight(QFont.Bold)
+        self._step_font = QFont()
+        self._step_font.setPixelSize(9)
+        self._step_font.setWeight(QFont.Bold)
 
-        # Build the static background layer once so paintEvent only redraws moving arcs/pill/text.
+        # Static background cached once at device pixel ratio for crisp, low-CPU repaints.
         self._bg_cache = self._build_background_cache()
 
         self._timer = QTimer(self)
-        self._timer.setInterval(33)  # ~30 FPS (roughly half the ticks of 60 FPS)
+        self._timer.setInterval(25)  # ~40 FPS silky motion
         self._timer.timeout.connect(self._tick)
         self._timer.start()
 
         screen = QApplication.primaryScreen()
         if screen is not None:
-            self.move(screen.availableGeometry().center() - self.rect().center())
+            self._base_pos = screen.availableGeometry().center() - self.rect().center()
+            self.move(self._base_pos)
         self.setWindowOpacity(0.0)
+
+    def _schedule(self, delay_ms, fn):
+        t = QTimer(self)
+        t.setSingleShot(True)
+        t.setInterval(delay_ms)
+        t.timeout.connect(fn)
+        self._timers.append(t)
+        t.start()
 
     def _build_background_cache(self):
         dpr = self.devicePixelRatioF()
@@ -1424,171 +1488,522 @@ class ModernSplashScreen(QWidget):
         card = self._card
         cx, cy = self._cx, self._cy
 
-        # Soft layered drop shadow (drawn once)
-        for i in range(10, 0, -1):
-            alpha = int(18 * (1 - i / 11))
+        # Multi-layer ambient shadow
+        for i in range(14, 0, -1):
+            alpha = int(16 * (1.0 - i / 15.0))
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(4, 24, 17, alpha))
-            p.drawRoundedRect(card.adjusted(-i, -i + 4, i, i + 4), 22 + i * 0.4, 22 + i * 0.4)
+            p.setBrush(QColor(2, 16, 11, alpha))
+            p.drawRoundedRect(card.adjusted(-i, -i + 6, i, i + 6), 24 + i * 0.45, 24 + i * 0.45)
 
-        # Emerald gradient card surface
-        bg = QLinearGradient(card.topLeft(), card.bottomRight())
-        bg.setColorAt(0.0, QColor("#0b4a37"))
-        bg.setColorAt(0.55, QColor("#0f5c43"))
-        bg.setColorAt(1.0, QColor("#083627"))
-        p.setBrush(bg)
-        p.setPen(QPen(QColor(242, 176, 30, 110), 1.3))
-        p.drawRoundedRect(card, 22, 22)
+        card_path = QPainterPath()
+        card_path.addRoundedRect(card, 24, 24)
+        p.save()
+        p.setClipPath(card_path)
 
-        # Soft warm radial glow behind logo badge (drawn once)
-        glow_r = 98.0
-        glow = QRadialGradient(QPointF(cx, cy), glow_r)
-        glow.setColorAt(0.0, QColor(242, 176, 30, 56))
-        glow.setColorAt(1.0, QColor(242, 176, 30, 0))
+        # Obsidian-emerald radial gradient card surface
+        bg = QRadialGradient(QPointF(cx, cy - 30), card.width() * 0.92)
+        bg.setColorAt(0.0, QColor("#116448"))
+        bg.setColorAt(0.45, QColor("#083a29"))
+        bg.setColorAt(1.0, QColor("#041c14"))
+        p.fillRect(card, bg)
+
+        # Faint micro blueprint grid
+        p.setPen(QColor(255, 255, 255, 10))
+        for gx in range(int(card.left()) + 16, int(card.right()), 24):
+            for gy in range(int(card.top()) + 16, int(card.bottom()), 24):
+                p.drawPoint(gx, gy)
+
+        # Diagonal glass sheen across upper-left corner
+        sheen = QLinearGradient(card.topLeft(), QPointF(card.center().x() + 60, card.center().y()))
+        sheen.setColorAt(0.0, QColor(255, 255, 255, 20))
+        sheen.setColorAt(0.55, QColor(255, 255, 255, 5))
+        sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
+        p.fillRect(card, sheen)
+
+        # Warm ambient gold halo behind emblem
+        glow = QRadialGradient(QPointF(cx, cy), 118.0)
+        glow.setColorAt(0.0, QColor(247, 190, 45, 62))
+        glow.setColorAt(1.0, QColor(247, 190, 45, 0))
         p.setPen(Qt.NoPen)
         p.setBrush(glow)
-        p.drawEllipse(QPointF(cx, cy), glow_r, glow_r)
+        p.drawEllipse(QPointF(cx, cy), 118.0, 118.0)
 
-        # Static track ring behind orbiting arc
+        # Crisp top edge gold highlight strip
+        top_g = QLinearGradient(card.left() + 40, card.top(), card.right() - 40, card.top())
+        top_g.setColorAt(0.0, QColor(247, 190, 45, 0))
+        top_g.setColorAt(0.5, QColor(247, 190, 45, 180))
+        top_g.setColorAt(1.0, QColor(247, 190, 45, 0))
+        p.setPen(QPen(top_g, 2.2))
+        p.drawLine(QPointF(card.left() + 36, card.top() + 1.1), QPointF(card.right() - 36, card.top() + 1.1))
+
+        # Static track ring behind orbiting arcs
         p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor(255, 255, 255, 28), 3.0))
+        p.setPen(QPen(QColor(255, 255, 255, 24), 2.4))
         p.drawEllipse(self._ring)
 
-        # Circular logo badge + crisp icon
-        badge = QRectF(cx - 50, cy - 50, 100, 100)
-        p.setBrush(QColor("#0a4230"))
-        p.setPen(QPen(QColor(255, 255, 255, 30), 1.0))
+        # Circular dark badge housing ShopTill.png
+        badge = QRectF(cx - 52, cy - 52, 104, 104)
+        p.setBrush(QColor("#073123"))
+        p.setPen(QPen(QColor(247, 190, 45, 165), 2.0))
         p.drawEllipse(badge)
 
         if not self._logo.isNull():
             p.save()
             clip = QPainterPath()
-            clip.addEllipse(badge.adjusted(4, 4, -4, -4))
+            clip.addEllipse(badge.adjusted(5, 5, -5, -5))
             p.setClipPath(clip)
-            scaled = self._logo.scaled(74, 74, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            scaled = self._logo.scaled(72, 72, Qt.KeepAspectRatio, Qt.SmoothTransformation)
             p.drawPixmap(int(cx - scaled.width() / 2), int(cy - scaled.height() / 2), scaled)
             p.restore()
 
-        # Brand title, subtitle and developer credit (pixel sizes stay consistent across ZOOM settings)
+        # Brand title, uppercase subtitle, and developer credit
         title_font = QFont()
-        title_font.setPixelSize(32)
+        title_font.setPixelSize(30)
         title_font.setWeight(QFont.Bold)
         p.setFont(title_font)
         p.setPen(QColor("#ffffff"))
-        p.drawText(QRectF(card.left(), cy + 74, card.width(), 38), Qt.AlignCenter, "Dokaan")
+        p.drawText(QRectF(card.left(), cy + 88, card.width(), 34), Qt.AlignCenter, "Dokaan")
 
         sub_font = QFont()
-        sub_font.setPixelSize(13)
+        sub_font.setPixelSize(10)
+        sub_font.setWeight(QFont.Bold)
+        sub_font.setLetterSpacing(QFont.AbsoluteSpacing, 2.2)
         p.setFont(sub_font)
-        p.setPen(QColor("#cfe3da"))
-        p.drawText(QRectF(card.left(), cy + 112, card.width(), 22), Qt.AlignCenter, "Stock & Billing System")
+        p.setPen(QColor("#f7be2d"))
+        p.drawText(QRectF(card.left(), cy + 121, card.width(), 16), Qt.AlignCenter, "SMART STOCK & BILLING")
 
         credit_font = QFont()
         credit_font.setPixelSize(11)
         p.setFont(credit_font)
-        p.setPen(QColor(190, 214, 204, 165))
-        p.drawText(QRectF(card.left(), card.bottom() - 34, card.width(), 20), Qt.AlignCenter, "Developed by Rudranil")
+        p.setPen(QColor(198, 224, 212, 165))
+        p.drawText(QRectF(card.left(), card.bottom() - 28, card.width(), 18), Qt.AlignCenter, "Developed by Rudranil")
 
         # Empty progress bar track
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(7, 42, 31, 210))
-        p.drawRoundedRect(self._bar_rect, 3, 3)
+        p.setBrush(QColor(255, 255, 255, 28))
+        p.drawRoundedRect(self._bar_rect, 3.5, 3.5)
 
+        p.restore()
+        # Subtle card border
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(247, 190, 45, 92), 1.2))
+        p.drawRoundedRect(card.adjusted(0.6, 0.6, -0.6, -0.6), 24, 24)
         p.end()
         return pix
 
+    def set_stage(self, idx, text, target_progress):
+        self._stage_idx = max(0, min(3, int(idx)))
+        self._status = str(text)
+        self._target_prog = max(self._target_prog, min(1.0, float(target_progress)))
+        self.update()
+
     def _tick(self):
         t_now = time.monotonic() - self._start_t
-        self._angle = (t_now * 210.0) % 360.0
-        self._pulse = 0.5 + 0.5 * math.sin(t_now * 3.0)
-        self._bar_pos = 0.5 + 0.5 * math.sin(t_now * 2.8 - math.pi / 2)
-
-        if not self._finishing:
-            dots = "." * (int(t_now * 2.5) % 4)
-            if t_now < 1.2:
-                base = "Starting Dokaan"
-            elif t_now < 3.0:
-                base = "Connecting to database"
-            else:
-                base = "Almost ready"
-            self._status = f"{base}{dots}"
+        self._angle = (t_now * 205.0) % 360.0
+        self._pulse = 0.5 + 0.5 * math.sin(t_now * 3.1)
+        # Smooth exponential easing toward current stage target
+        self._prog += (self._target_prog - self._prog) * 0.14
+        if self._target_prog - self._prog < 0.002:
+            self._prog = self._target_prog
         self.update()
 
-    def show_with_fade(self):
+    def show_with_rise(self):
         self.show()
-        self._fade_anim = QPropertyAnimation(self, b"windowOpacity", self)
-        self._fade_anim.setDuration(220)
-        self._fade_anim.setStartValue(0.0)
-        self._fade_anim.setEndValue(1.0)
-        self._fade_anim.setEasingCurve(QEasingCurve.OutCubic)
-        self._fade_anim.start()
+        fade = QPropertyAnimation(self, b"windowOpacity", self)
+        fade.setDuration(280)
+        fade.setStartValue(0.0)
+        fade.setEndValue(1.0)
+        fade.setEasingCurve(QEasingCurve.OutCubic)
+        self._anims.append(fade)
+        fade.start()
 
-    def finish_and_close(self, on_done):
-        if not self.isVisible():
+        if self._base_pos is not None:
+            rise = QVariantAnimation(self)
+            rise.setDuration(360)
+            rise.setStartValue(22)
+            rise.setEndValue(0)
+            rise.setEasingCurve(QEasingCurve.OutCubic)
+            bx, by = self._base_pos.x(), self._base_pos.y()
+            rise.valueChanged.connect(lambda dy: self.move(bx, by + int(dy)))
+            self._anims.append(rise)
+            rise.start()
+
+    def play_complete(self, on_ready):
+        if self._stopped or not self.isVisible():
             self._timer.stop()
-            on_done()
+            on_ready()
             return
         self._finishing = True
-        self._status = "Ready!"
-        self.update()
+        self._stage_idx = 3
+        self._status = "Ready"
+        self._target_prog = 1.0
+        self._prog = 1.0
+        self._complete_t = 0.0
+        self._ripple_t = 0.0
 
-        def _fade_out():
-            if not self.isVisible():
-                self._timer.stop()
-                on_done()
-                return
-            if self._fade_anim is not None:
-                self._fade_anim.stop()
-            self._fade_anim = QPropertyAnimation(self, b"windowOpacity", self)
-            self._fade_anim.setDuration(220)
-            self._fade_anim.setStartValue(self.windowOpacity())
-            self._fade_anim.setEndValue(0.0)
-            self._fade_anim.setEasingCurve(QEasingCurve.InCubic)
-            self._fade_anim.finished.connect(lambda: (self._timer.stop(), self.close(), on_done()))
-            self._fade_anim.start()
+        ck = QVariantAnimation(self)
+        ck.setDuration(360)
+        ck.setStartValue(0.0)
+        ck.setEndValue(1.0)
+        ck.setEasingCurve(QEasingCurve.OutCubic)
+        ck.valueChanged.connect(lambda v: (setattr(self, "_complete_t", float(v)), self.update()))
+        self._anims.append(ck)
+        ck.start()
 
-        QTimer.singleShot(150, _fade_out)
+        rp = QVariantAnimation(self)
+        rp.setDuration(480)
+        rp.setStartValue(0.0)
+        rp.setEndValue(1.0)
+        rp.setEasingCurve(QEasingCurve.OutQuad)
+        rp.valueChanged.connect(lambda v: (setattr(self, "_ripple_t", float(v)), self.update()))
+        self._anims.append(rp)
+        rp.start()
+
+        self._schedule(420, lambda: None if self._stopped else on_ready())
+
+    def morph_out(self):
+        """Cross-fade and gently lift away as LoginDialog rises in."""
+        if self._stopped or not self.isVisible():
+            self._stop_all()
+            self.close()
+            self.deleteLater()
+            return
+        fade = QPropertyAnimation(self, b"windowOpacity", self)
+        fade.setDuration(280)
+        fade.setStartValue(self.windowOpacity())
+        fade.setEndValue(0.0)
+        fade.setEasingCurve(QEasingCurve.InCubic)
+        self._anims.append(fade)
+
+        if self._base_pos is not None:
+            bx, by = self._base_pos.x(), self._base_pos.y()
+            lift = QVariantAnimation(self)
+            lift.setDuration(280)
+            lift.setStartValue(0)
+            lift.setEndValue(-16)
+            lift.setEasingCurve(QEasingCurve.InCubic)
+            lift.valueChanged.connect(lambda dy: self.move(bx, by + int(dy)))
+            self._anims.append(lift)
+            lift.start()
+
+        fade.finished.connect(lambda: (self._stop_all(), self.close(), self.deleteLater()))
+        fade.start()
+
+    def _stop_all(self):
+        self._stopped = True
+        self._timer.stop()
+        for t in list(self._timers):
+            t.stop()
+        self._timers.clear()
+        for anim in list(self._anims):
+            anim.stop()
+        self._anims.clear()
 
     def closeEvent(self, event):
-        self._timer.stop()
-        if self._fade_anim is not None:
-            self._fade_anim.stop()
+        self._stop_all()
         super().closeEvent(event)
 
     def paintEvent(self, _event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
+        t_now = time.monotonic() - self._start_t
+        cx, cy = self._cx, self._cy
 
-        # Single blit for shadow, card gradient, glow, badge, logo, static text and bar track
+        # Single blit of cached shadow, obsidian-emerald card, grid, halo, logo badge, text, and empty track
         p.drawPixmap(0, 0, self._bg_cache)
 
-        # Dynamic orbiting gold arc(s)
-        p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor("#f2b01e"), 3.8, Qt.SolidLine, Qt.RoundCap))
-        span = 360.0 if self._finishing else (85.0 + 45.0 * self._pulse)
-        p.drawArc(self._ring, int(-self._angle * 16), int(-span * 16))
+        # Clip dynamic elements to rounded card interior
+        card_clip = QPainterPath()
+        card_clip.addRoundedRect(self._card, 24, 24)
+        p.setClipPath(card_clip)
 
-        if not self._finishing:
-            p.setPen(QPen(QColor(255, 224, 138, 95), 2.0, Qt.SolidLine, Qt.RoundCap))
-            p.drawArc(self._inner_ring, int((self._angle * 1.45) * 16), int(55 * 16))
-
-        # Dynamic progress bar fill / sliding pill
-        bar = self._bar_rect
+        # Breathing halo behind the emblem badge
+        halo_alpha = int(20 + 28 * self._pulse)
+        halo_r = 76.0 + 10.0 * self._pulse
+        halo = QRadialGradient(QPointF(cx, cy), halo_r)
+        halo.setColorAt(0.0, QColor(247, 190, 45, halo_alpha))
+        halo.setColorAt(1.0, QColor(247, 190, 45, 0))
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#f2b01e"))
+        p.setBrush(halo)
+        p.drawEllipse(QPointF(cx, cy), halo_r, halo_r)
+
+        # 36 rotating precision dial ticks outside the ring
+        p.save()
+        p.translate(cx, cy)
+        p.rotate(self._angle * 0.14)
+        for i in range(36):
+            major = (i % 9 == 0)
+            r_in = self._dial_r - (3.5 if major else 1.5)
+            r_out = self._dial_r + (3.5 if major else 2.0)
+            alpha = 135 if major else 42
+            col = QColor(247, 190, 45, alpha) if major else QColor(255, 255, 255, alpha)
+            p.setPen(QPen(col, 1.5 if major else 1.0, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(r_in, 0), QPointF(r_out, 0))
+            p.rotate(10.0)
+        p.restore()
+
+        # Orbiting golden micro-particles
+        p.setPen(Qt.NoPen)
+        for p_angle, p_rad, p_size, p_speed, p_alpha in self._particles:
+            ang = p_angle + t_now * p_speed
+            px = cx + math.cos(ang) * p_rad
+            py = cy + math.sin(ang) * p_rad
+            twinkle = 0.55 + 0.45 * math.sin(t_now * 4.2 + p_angle * 3.0)
+            p.setBrush(QColor(247, 190, 45, int(210 * p_alpha * twinkle)))
+            p.drawEllipse(QPointF(px, py), p_size, p_size)
+
         if self._finishing:
-            p.drawRoundedRect(bar, 3, 3)
+            # Expanding completion ripple ring
+            if self._ripple_t > 0.0:
+                rr = 54.0 + 48.0 * self._ripple_t
+                ra = int(190 * (1.0 - self._ripple_t))
+                p.setBrush(Qt.NoBrush)
+                p.setPen(QPen(QColor(247, 190, 45, ra), 2.5))
+                p.drawEllipse(QPointF(cx, cy), rr, rr)
+
+            # Full gold completion arc around badge
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor("#f7be2d"), 4.2, Qt.SolidLine, Qt.RoundCap))
+            p.drawArc(self._ring, 90 * 16, int(-360.0 * self._complete_t * 16))
+
+            # Subtle emerald checkmark disc fading smoothly over logo badge
+            disc_alpha = int(215 * min(1.0, self._complete_t * 1.4))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(8, 56, 40, disc_alpha))
+            p.drawEllipse(QPointF(cx, cy), 46.0, 46.0)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor("#f7be2d"), 5.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.drawPath(_splash_check_path(self._complete_t, cx, cy, 42.0))
         else:
-            pill_w = bar.width() * 0.34
-            pill_x = bar.left() + (bar.width() - pill_w) * self._bar_pos
-            p.drawRoundedRect(QRectF(pill_x, bar.top(), pill_w, bar.height()), 3, 3)
+            # Periodic laser scan shimmer across logo badge
+            scan_cycle = t_now % 2.8
+            if scan_cycle < 1.0:
+                st = scan_cycle / 1.0
+                sy = (cy - 44.0) + st * 88.0
+                sfade = math.sin(st * math.pi)
+                badge_clip = QPainterPath()
+                badge_clip.addEllipse(QRectF(cx - 46, cy - 46, 92, 92))
+                p.save()
+                p.setClipPath(badge_clip)
+                slg = QLinearGradient(cx - 46, sy, cx + 46, sy)
+                slg.setColorAt(0.0, QColor(247, 190, 45, 0))
+                slg.setColorAt(0.5, QColor(255, 224, 125, int(165 * sfade)))
+                slg.setColorAt(1.0, QColor(247, 190, 45, 0))
+                p.setPen(QPen(QBrush(slg), 2.2))
+                p.drawLine(QPointF(cx - 46, sy), QPointF(cx + 46, sy))
+                p.restore()
 
-        # Dynamic status text
+            # Conical comet arc: head at -self._angle (moves CW); tail spans +145 deg CCW behind head
+            comet = QConicalGradient(QPointF(cx, cy), -self._angle)
+            comet.setColorAt(0.0, QColor(255, 224, 130, 255))
+            comet.setColorAt(0.28, QColor(247, 190, 45, 135))
+            comet.setColorAt(0.42, QColor(16, 185, 129, 0))
+            comet.setColorAt(1.0, QColor(16, 185, 129, 0))
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QBrush(comet), 4.0, Qt.SolidLine, Qt.RoundCap))
+            p.drawArc(self._ring, int(-self._angle * 16), int(145 * 16))
+
+            # Glowing orb tip locked to the head of the CW-moving comet arc
+            rad = math.radians(self._angle)
+            hx = cx + math.cos(rad) * 72.0
+            hy = cy + math.sin(rad) * 72.0
+            orb = QRadialGradient(QPointF(hx, hy), 9.0)
+            orb.setColorAt(0.0, QColor(255, 240, 185, 245))
+            orb.setColorAt(0.45, QColor(247, 190, 45, 125))
+            orb.setColorAt(1.0, QColor(247, 190, 45, 0))
+            p.setPen(Qt.NoPen)
+            p.setBrush(orb)
+            p.drawEllipse(QPointF(hx, hy), 9.0, 9.0)
+
+            # Inner counter-rotating mint precision arc
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor(52, 211, 153, 135), 2.0, Qt.SolidLine, Qt.RoundCap))
+            p.drawArc(self._inner_ring, int((self._angle * 1.45) * 16), int(62 * 16))
+
+        # Progress bar gradient fill + specular shimmer sweep
+        bar = self._bar_rect
+        fill_w = bar.width() * max(0.0, min(1.0, self._prog))
+        if fill_w > 1.0:
+            fill_r = QRectF(bar.left(), bar.top(), fill_w, bar.height())
+            fg = QLinearGradient(bar.left(), 0, bar.right(), 0)
+            fg.setColorAt(0.0, QColor("#10b981"))
+            fg.setColorAt(0.65, QColor("#4ade80"))
+            fg.setColorAt(1.0, QColor("#f7be2d"))
+            p.setPen(Qt.NoPen)
+            p.setBrush(fg)
+            p.drawRoundedRect(fill_r, 3.5, 3.5)
+
+            if not self._finishing:
+                bar_clip = QPainterPath()
+                bar_clip.addRoundedRect(fill_r, 3.5, 3.5)
+                p.save()
+                p.setClipPath(bar_clip)
+                sw = (t_now * 1.35) % 1.4 - 0.2
+                sx = bar.left() + fill_w * sw
+                sg = QLinearGradient(sx - 36, 0, sx + 36, 0)
+                sg.setColorAt(0.0, QColor(255, 255, 255, 0))
+                sg.setColorAt(0.5, QColor(255, 255, 255, 130))
+                sg.setColorAt(1.0, QColor(255, 255, 255, 0))
+                p.fillRect(fill_r, sg)
+                p.restore()
+
+        # Status text (left) & live percentage (right)
+        dots = "" if self._finishing else ("." * (int(t_now * 2.8) % 4))
         p.setFont(self._status_font)
-        p.setPen(QColor("#f2b01e"))
-        p.drawText(QRectF(self._card.left(), self._card.bottom() - 62, self._card.width(), 22),
-                   Qt.AlignCenter, self._status)
+        p.setPen(QColor("#e8f5ee") if not self._finishing else QColor("#fde08d"))
+        p.drawText(QRectF(bar.left(), bar.bottom() + 6, bar.width() - 56, 20),
+                   Qt.AlignLeft | Qt.AlignVCenter, f"{self._status}{dots}")
 
+        pct_val = int(round(self._prog * 100))
+        p.setFont(self._pct_font)
+        p.setPen(QColor("#f7be2d"))
+        p.drawText(QRectF(bar.right() - 56, bar.bottom() + 6, 56, 20),
+                   Qt.AlignRight | Qt.AlignVCenter, f"{pct_val}%")
+
+        # 4-step stage stepper pills (DB -> Accounts -> Login -> Ready)
+        steps = ("DB", "ACCOUNTS", "LOGIN", "READY")
+        step_y = bar.bottom() + 36
+        gap = (bar.width() - 40.0) / (len(steps) - 1)
+        x0 = bar.left() + 20.0
+        for i in range(len(steps) - 1):
+            done_seg = i < self._stage_idx
+            p.setPen(QPen(QColor("#f7be2d") if done_seg else QColor(255, 255, 255, 38), 1.6))
+            p.drawLine(QPointF(x0 + i * gap + 6, step_y), QPointF(x0 + (i + 1) * gap - 6, step_y))
+        p.setFont(self._step_font)
+        for i, lbl in enumerate(steps):
+            sx = x0 + i * gap
+            active = i == self._stage_idx
+            done = i < self._stage_idx
+            if active:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(247, 190, 45, 70))
+                p.drawEllipse(QPointF(sx, step_y), 7.5, 7.5)
+                p.setBrush(QColor("#f7be2d"))
+                p.drawEllipse(QPointF(sx, step_y), 4.0, 4.0)
+            elif done:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor("#10b981"))
+                p.drawEllipse(QPointF(sx, step_y), 4.0, 4.0)
+            else:
+                p.setPen(QPen(QColor(255, 255, 255, 70), 1.2))
+                p.setBrush(QColor("#073123"))
+                p.drawEllipse(QPointF(sx, step_y), 3.6, 3.6)
+            p.setPen(QColor("#fde08d") if active else (QColor("#a7f3d0") if done else QColor(198, 224, 212, 115)))
+            p.drawText(QRectF(sx - 30, step_y + 8, 60, 12), Qt.AlignCenter, lbl)
+
+        p.end()
+
+
+class _WorkspaceRevealOverlay(QWidget):
+    """Gold-rimmed circular iris reveal unveiling the live maximized Dokaan workspace."""
+
+    def __init__(self, parent_window, user, logo_path=None):
+        super().__init__(parent_window)
+        self._win = parent_window
+        self._user = user or {}
+        self._logo = QPixmap(str(logo_path)) if logo_path and Path(logo_path).exists() else QPixmap()
+        self._progress = 0.0
+        self._cleaned = False
+        self._anim = None
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, False)
+        self.setGeometry(parent_window.rect())
+        parent_window.installEventFilter(self)
+        self.raise_()
+        self.show()
+
+    def eventFilter(self, obj, event):
+        if obj is self._win and event.type() == QEvent.Resize and not self._cleaned:
+            self.setGeometry(self._win.rect())
+        return super().eventFilter(obj, event)
+
+    def start_reveal(self):
+        self.setGeometry(self._win.rect())
+        self.raise_()
+        self.show()
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(580)
+        self._anim.setStartValue(0.0)
+        self._anim.setEndValue(1.0)
+        self._anim.setEasingCurve(QEasingCurve.InOutCubic)
+        self._anim.valueChanged.connect(lambda v: (setattr(self, "_progress", float(v)), self.update()))
+        self._anim.finished.connect(self._cleanup)
+        self._anim.start()
+
+    def _cleanup(self):
+        if self._cleaned:
+            return
+        self._cleaned = True
+        try:
+            self._win.removeEventFilter(self)
+        except RuntimeError:
+            pass
+        self.hide()
+        self.deleteLater()
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        w, h = float(self.width()), float(self.height())
+        cx, cy = w / 2.0, h / 2.0
+        max_r = math.hypot(cx, cy) + 48.0
+        t_val = max(0.0, min(1.0, self._progress))
+        hole_r = max_r * t_val
+
+        # OddEvenFill mask cuts a growing circular aperture revealing the live App underneath
+        mask = QPainterPath()
+        mask.setFillRule(Qt.OddEvenFill)
+        mask.addRect(QRectF(0, 0, w, h))
+        if hole_r > 0.5:
+            mask.addEllipse(QPointF(cx, cy), hole_r, hole_r)
+
+        p.save()
+        p.setClipPath(mask)
+        bg = QLinearGradient(0, 0, w, h)
+        bg.setColorAt(0.0, QColor("#0d573e"))
+        bg.setColorAt(0.5, QColor("#073425"))
+        bg.setColorAt(1.0, QColor("#041b13"))
+        p.fillRect(self.rect(), bg)
+
+        # Subtle logo emblem and greeting fading out as aperture expands
+        emblem_alpha = max(0.0, 1.0 - t_val * 2.4)
+        if emblem_alpha > 0.01:
+            p.setOpacity(emblem_alpha)
+            scale = 1.0 + t_val * 0.28
+            badge_r = 46.0 * scale
+            p.setBrush(QColor("#073123"))
+            p.setPen(QPen(QColor("#f7be2d"), 2.4))
+            p.drawEllipse(QPointF(cx, cy - 22), badge_r, badge_r)
+            if not self._logo.isNull():
+                clip_b = QPainterPath()
+                clip_b.addEllipse(QPointF(cx, cy - 22), badge_r - 4, badge_r - 4)
+                p.save()
+                p.setClipPath(clip_b)
+                lsize = int(64 * scale)
+                scaled = self._logo.scaled(lsize, lsize, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                p.drawPixmap(int(cx - scaled.width() / 2), int((cy - 22) - scaled.height() / 2), scaled)
+                p.restore()
+            uname = self._user.get("username", "")
+            greet = f"স্বাগতম, {uname}" if strings.LANG == 1 else f"Welcome, {uname}"
+            f = QFont()
+            f.setPixelSize(26)
+            f.setWeight(QFont.Bold)
+            p.setFont(f)
+            p.setPen(QColor("#ffffff"))
+            p.drawText(QRectF(40, cy + 44, w - 80, 36), Qt.AlignCenter, greet)
+            p.setOpacity(1.0)
+        p.restore()
+
+        # Glowing gold iris rim tracing the expanding reveal edge
+        if 1.0 < hole_r < max_r:
+            rim_alpha = int(235 * (1.0 - t_val * 0.65))
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor(247, 190, 45, int(rim_alpha * 0.35)), 10.0))
+            p.drawEllipse(QPointF(cx, cy), hole_r, hole_r)
+            p.setPen(QPen(QColor(247, 190, 45, rim_alpha), 3.0))
+            p.drawEllipse(QPointF(cx, cy), hole_r, hole_r)
+
+        p.end()
 
 def show_monthly_developer_credit(parent=None):
     """Show the developer credit page once per calendar month per installation."""
@@ -1730,25 +2145,45 @@ def main():
     font.setPointSizeF(10 * ZOOM)
     app.setFont(font)
     app.setStyleSheet(QSS)
-    splash = ModernSplashScreen(resource_path("assets/ShopTill.png"))
+
+    logo_path = resource_path("assets/ShopTill.png")
+    splash_ref = {"obj": DokaanSplash(logo_path)}
+    window_holder = {"window": None, "error": None}
+
     try:
         started = time.monotonic()
-        min_display_ms = 600  # set to 0 for instant transition on fast PCs
+        min_display_ms = 650  # brief floor so the startup animation stays smooth on fast DBs
         loop = QEventLoop()
-        state = {"error": None}
-        worker = _DbInitWorker()
+        state = {"error": None, "first_run": False, "users": []}
+        worker = _StartupWorker()
 
-        def on_done():
+        def on_stage(idx, text, target):
+            sp = splash_ref["obj"]
+            if sp is not None:
+                sp.set_stage(idx, text, target)
+
+        def on_done(first_run, users):
+            state["first_run"] = first_run
+            state["users"] = users
             wait_ms = max(0, min_display_ms - int((time.monotonic() - started) * 1000))
-            QTimer.singleShot(wait_ms, lambda: splash.finish_and_close(loop.quit))
+
+            def _complete():
+                sp = splash_ref["obj"]
+                if sp is not None:
+                    sp.play_complete(loop.quit)
+                else:
+                    loop.quit()
+
+            QTimer.singleShot(wait_ms, _complete)
 
         def on_failed(exc):
             state["error"] = exc
             loop.quit()
 
+        worker.stage.connect(on_stage)
         worker.done.connect(on_done)
         worker.failed.connect(on_failed)
-        splash.show_with_fade()
+        splash_ref["obj"].show_with_rise()
         worker.start()
         loop.exec()
         worker.wait()
@@ -1756,26 +2191,77 @@ def main():
         if state["error"] is not None:
             raise state["error"]
 
-        splash.close()
-        splash.deleteLater()
-        splash = None
+        def _handoff_from_splash(dialog):
+            # Overlapping morph: LoginDialog rises in while splash gently lifts & fades out.
+            dialog.play_card_rise()
+            sp = splash_ref["obj"]
+            splash_ref["obj"] = None
+            if sp is not None:
+                QTimer.singleShot(80, sp.morph_out)
 
-        user = auth.login()
+        def _handoff_to_app(authenticated_user, _dialog):
+            # Construct & maximize App behind the iris reveal overlay before LoginDialog closes.
+            try:
+                db.CURRENT_USER_ID = authenticated_user["user_id"]
+                win = App(authenticated_user)
+                if icon_path.exists():
+                    win.setWindowIcon(QIcon(str(icon_path)))
+                reveal = _WorkspaceRevealOverlay(win, authenticated_user, logo_path)
+                win._reveal_overlay = reveal
+                win.showMaximized()
+                window_holder["window"] = win
+                logging.getLogger("Dokaan").info("Main window opened for role=%s", authenticated_user["role"])
+                QTimer.singleShot(25, reveal.start_reveal)
+            except Exception as handoff_exc:
+                window_holder["error"] = handoff_exc
+
+        user = auth.login(
+            preloaded_users=state["users"],
+            first_run=state["first_run"],
+            on_splash_handoff=_handoff_from_splash,
+            on_authenticated=_handoff_to_app,
+        )
+
+        # Clean up splash if login dialog never fired the handoff callback
+        sp = splash_ref["obj"]
+        if sp is not None:
+            sp.close()
+            sp.deleteLater()
+            splash_ref["obj"] = None
+
         if not user:
             return
-        db.CURRENT_USER_ID = user["user_id"]
-        show_monthly_developer_credit()
+
+        if window_holder["error"] is not None:
+            raise window_holder["error"]
+
+        # Fallback if a custom auth flow returned without calling on_authenticated
+        if window_holder["window"] is None:
+            db.CURRENT_USER_ID = user["user_id"]
+            win = App(user)
+            if icon_path.exists():
+                win.setWindowIcon(QIcon(str(icon_path)))
+            win.showMaximized()
+            window_holder["window"] = win
+            logging.getLogger("Dokaan").info("Main window opened for role=%s", user["role"])
+
     except Exception as error:
-        if splash:
-            splash.close()
+        sp = splash_ref["obj"]
+        if sp is not None:
+            sp.close()
+            sp.deleteLater()
+            splash_ref["obj"] = None
         logging.getLogger("Dokaan").exception("Startup/login failure")
         QMessageBox.critical(None, t("dberr"), f"{error}\n\n{t('dbhelp')}\n\nSee log.txt for details.")
         return
-    window = App(user)
-    if icon_path.exists():
-        window.setWindowIcon(QIcon(str(icon_path)))
-    window.showMaximized()
-    logging.getLogger("Dokaan").info("Main window opened for role=%s", user["role"])
+
+    # Show the once-per-month developer credit cleanly over the revealed main window.
+    def _maybe_show_credit():
+        win = window_holder["window"]
+        if win is not None and win.isVisible():
+            show_monthly_developer_credit(win)
+
+    QTimer.singleShot(850, _maybe_show_credit)
 
     # Cloud reporting is optional and runs in the background. Retry every 6 hours.
     cloud_worker = {"thread": None}

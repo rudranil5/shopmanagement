@@ -1,0 +1,5 @@
+shop/
+__pycache__/
+authp.py 
+stringsp.py
+.git/

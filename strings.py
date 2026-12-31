@@ -124,9 +124,8 @@ T.update(
     setup_hint=("This is the first start. Choose a username and a strong password for the shop owner. "
                 "There is no default password.",
                 "Dokaan প্রথমবার চালু হয়েছে। মালিকের জন্য একটি ইউজারনেম ও পাসওয়ার্ড তৈরি করুন। আগে থেকে কোনও পাসওয়ার্ড দেওয়া নেই।"),
-    e_pw_short=("The password needs at least 10 characters, including a letter and a number, and must not be "
-                "a common password or the username.",
-                "পাসওয়ার্ডের জন্য কোনও নির্দিষ্ট নিয়ম নেই। আপনার পছন্দমতো পাসওয়ার্ড লিখুন।"),
+    e_pw_short=("Password must be at least 3 characters long.",
+                "পাসওয়ার্ড অন্তত ৩ অক্ষরের হতে হবে।"),
     e_pw_match=("The two passwords are different.", "দুটি পাসওয়ার্ড মেলেনি।"),
     e_user_bad=("Username: 3 to 30 letters, numbers, dots or underscores.",
                 "ইউজারনেম ৩ থেকে ৩০ অক্ষরের হতে হবে। ইংরেজি অক্ষর, সংখ্যা, ডট ও আন্ডারস্কোর ব্যবহার করতে পারবেন।"),
@@ -196,7 +195,7 @@ T.update(
     restore_database=("Restore database", "ডাটাবেস রিস্টোর করুন"),
     change_password=("Change password", "পাসওয়ার্ড পরিবর্তন করুন"),
     logout=("Logout", "লগআউট"),
-    language_toggle=("বাংলা  (Bengali)" if LANG == 0 else "English", "English" if LANG == 0 else "বাংলা"),
+    language_toggle=("বাংলা  (Bengali)", "English"),
     login_welcome=("Welcome back", "স্বাগতম"),
     login_subtitle=("Sign in to continue to your shop", "দোকানের কাজ শুরু করতে লগ ইন করুন"),
     login_choose=("Choose your account", "আপনার অ্যাকাউন্ট বেছে নিন"),
