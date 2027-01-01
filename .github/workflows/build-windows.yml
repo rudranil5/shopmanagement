@@ -36,8 +36,7 @@ jobs:
             'app.py',
             'config.ini',
             'assets/ShopTill.ico',
-            'assets/ShopTill.png',
-            'assets/ShopTill-loading.gif'
+            'assets/ShopTill.png'
           )
           $missing = @($required | Where-Object { -not (Test-Path $_) })
           if ($missing.Count -gt 0) {
