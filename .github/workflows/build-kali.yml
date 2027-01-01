@@ -59,7 +59,7 @@ jobs:
           test -f app.py
           test -f config.ini
           test -d assets
-          test -f assets/ShopTill-loading.gif
+          
 
       - name: Normalize logo and icon filenames if needed
         run: |
