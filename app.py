@@ -18,7 +18,7 @@ from PySide6.QtPrintSupport import QPrintPreviewDialog, QPrinter
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QComboBox, QCompleter, QDoubleSpinBox, QFileDialog, QFrame,
                                QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
                                QLineEdit, QMainWindow, QMessageBox, QPushButton, QSpinBox, QStackedWidget,
-                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QSplashScreen, QDialog)
+                               QScrollArea, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QSplashScreen, QDialog)
 
 import db
 import strings
@@ -105,12 +105,17 @@ QPushButton#seg {{ background:#dcebe4; color:#10261e; padding:9px 22px; }}
 QPushButton#seg:checked {{ background:{GOLD}; color:black; }}
 QLineEdit:read-only {{ background:#e6efea; color:#3d5248; }}
 QAbstractSpinBox {{ background:#fff3c4; padding:2px 4px; }}
-QPushButton#modeChoice {{ background:#e2ebe6; color:#17362a; border:1px solid #c5d4cc; }}
+QPushButton#modeChoice {{ background:#e2ebe6; color:#17362a; border:1px solid #c5d4cc; padding:10px 16px; border-radius:8px; }}
+QPushButton#modeChoice:hover {{ background:#d3e3db; }}
 QPushButton#modeChoice:checked {{ background:{GOLD}; color:#1b241f; border:1px solid #d59a13; }}
-QGroupBox {{ border:1px solid #b9c9c1; border-radius:8px; margin-top:12px; padding:10px; font-weight:700; }}
-QGroupBox#stockModePanel:disabled {{ color:#a4aea8; background:#edf1ee; border-color:#d9e0dc; }}
-QGroupBox#stockModePanel:disabled QLabel {{ color:#a4aea8; }}
-QGroupBox#stockModePanel:disabled QLineEdit, QGroupBox#stockModePanel:disabled QComboBox {{ background:#f2f4f3; color:#aab3ae; border-color:#e0e5e2; }}
+QGroupBox {{ border:1px solid #b9c9c1; border-radius:8px; margin-top:12px; padding:12px 10px 10px 10px; font-weight:700; background:white; }}
+QGroupBox::title {{ subcontrol-origin: margin; left:12px; padding:0 6px; color:#0f5c43; }}
+QFrame#summaryCard {{ background:#e8f3ee; border:1px solid #9ec4b3; border-radius:8px; }}
+QFrame#previewBar {{ background:#fff9e6; border:1px solid #ebd28a; border-radius:8px; }}
+QPushButton#optionalToggle {{ background:transparent; color:#0f5c43; border:1px dashed #9eb9ac; text-align:left; padding:8px 12px; border-radius:6px; }}
+QPushButton#optionalToggle:hover {{ background:#e8f2ed; }}
+QPushButton#changeBtn {{ background:#dcebe4; color:#10261e; border:1px solid #b3cbc0; padding:6px 12px; }}
+QPushButton#changeBtn:hover {{ background:#c9dfd5; }}
 QAbstractSpinBox QLineEdit {{ background:transparent; border:0; padding:0; }}
 """
 
@@ -146,13 +151,12 @@ def wt(row):
 
 def line_amount(item, entered):
     """Loose weight prices are per 100 g; entered stock quantity is stored in grams."""
-    factor = Decimal(entered) / Decimal(100) if item.get("item_mode") == "loose_weight" else Decimal(entered)
-    return Decimal(str(item["sell"])) * factor
+    return db.line_amount(item, entered)
 
 
 def line_mrp(item, entered):
-    factor = Decimal(entered) / Decimal(100) if item.get("item_mode") == "loose_weight" else Decimal(entered)
-    return Decimal(str(item["mrp"])) * factor
+    """Loose items have no MRP; db.line_mrp counts them at selling price so no fake discount appears."""
+    return db.line_mrp(item, entered)
 
 
 def kg_text(grams):
@@ -349,7 +353,8 @@ class App(QMainWindow):
     def logout(self):
         if QMessageBox.question(self, "Logout", "Log out of Dokaan now?", QMessageBox.Yes | QMessageBox.No) == QMessageBox.Yes:
             db.audit(self.user["user_id"], "logout", "")
-            QApplication.quit()
+            self._switching_user = True
+            self.close()
 
     def view_audit(self):
         auth.AuditViewer(self).exec()
@@ -379,7 +384,7 @@ class App(QMainWindow):
         for k, b in enumerate(self.nav):
             b.setChecked(k == i)
         try:
-            (self.scan.setFocus, self.common_fields["barcode"].setFocus, self.load_stock,
+            (self.scan.setFocus, self.focus_stock_in, self.load_stock,
              self.load_batches, self.load_trans)[i]()
         except Exception as e:
             logging.getLogger("Dokaan").exception("Unhandled UI action")
@@ -784,9 +789,24 @@ class App(QMainWindow):
         self.print_bill(number)
 
     # ---------- Stock in ----------
+    def focus_stock_in(self):
+        """Place the cursor in the first relevant visible input for the current Stock In state."""
+        if not self.mode_new:
+            if self.chosen is None:
+                self.find_barcode.setFocus()
+            else:
+                self.fields["qty"].setFocus()
+        else:
+            mode = self.item_mode.currentData() or "regular"
+            target = self.common_fields["barcode"] if mode == "regular" else self.common_fields["name"]
+            target.setFocus()
+
     def build_stock_in(self):
         self.chosen = None
         self.find_rows = {}
+        self.mode_new = True
+
+        # Top mode bar: New item vs Existing item + CSV tools
         top = QHBoxLayout()
         group = QButtonGroup(self)
         self.seg = {}
@@ -803,113 +823,278 @@ class App(QMainWindow):
         top.addWidget(button(t("template_csv"), self.save_template))
         top.addWidget(button(t("import_csv"), self.import_csv))
         self.v.addLayout(top)
-        self.mode_hint = QLabel()
-        self.pid_label = QLabel()
-        self.pid_label.setStyleSheet("font-weight:700;")
-        self.v.addWidget(self.mode_hint)
-        self.v.addWidget(self.pid_label)
 
-        # The three choices retain the existing product modes, while the two
-        # measurement cards below make it obvious which stock inputs are active.
-        mode_row = QHBoxLayout()
-        mode_row.addWidget(QLabel(t("stock_measure_by")))
+        # Scrollable body so expanding optional fields never crowds smaller screens
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background:transparent; }")
+        body = QWidget()
+        bv = QVBoxLayout(body)
+        bv.setContentsMargins(0, 4, 6, 4)
+        bv.setSpacing(10)
+        scroll.setWidget(body)
+        self.v.addWidget(scroll, 1)
+
+        # Context hint banner
+        banner = QFrame()
+        banner.setStyleSheet("QFrame { background:#eef5f1; border:1px solid #c9dcd2; border-radius:8px; padding:6px 10px; }")
+        bl = QHBoxLayout(banner)
+        bl.setContentsMargins(6, 4, 6, 4)
+        self.mode_hint = QLabel()
+        self.mode_hint.setWordWrap(True)
+        self.pid_label = QLabel()
+        self.pid_label.setStyleSheet("font-weight:700; color:#0f5c43;")
+        bl.addWidget(self.mode_hint, 1)
+        bl.addWidget(self.pid_label)
+        bv.addWidget(banner)
+
+        # --- EXISTING ITEM LOOKUP CARD (visible only in Existing item mode before selection) ---
+        self.existing_lookup_box = QGroupBox("Step 1 — Find Existing Item")
+        lookup_grid = QGridLayout(self.existing_lookup_box)
+        lookup_grid.addWidget(QLabel("Scan Barcode or Product ID"), 0, 0)
+        lookup_grid.addWidget(QLabel("Or Search by Product Name"), 0, 1)
+        self.find_barcode = QLineEdit()
+        self.find_barcode.setPlaceholderText("Scan barcode or type P00001, then Enter")
+        self.find_name = QLineEdit()
+        self.find_name.setPlaceholderText("Start typing product name and pick from list...")
+        lookup_grid.addWidget(self.find_barcode, 1, 0)
+        lookup_grid.addWidget(self.find_name, 1, 1)
+        bv.addWidget(self.existing_lookup_box)
+
+        # --- SELECTED EXISTING PRODUCT SUMMARY CARD (visible only after picking an existing item) ---
+        self.selected_card = QFrame()
+        self.selected_card.setObjectName("summaryCard")
+        sc_lay = QHBoxLayout(self.selected_card)
+        sc_lay.setContentsMargins(14, 10, 14, 10)
+        self.selected_info = QLabel()
+        self.selected_info.setWordWrap(True)
+        self.selected_info.setStyleSheet("color:#10261e;")
+        sc_lay.addWidget(self.selected_info, 1)
+        sc_lay.addWidget(button("Change Item", lambda: self.set_mode(False), "changeBtn"))
+        bv.addWidget(self.selected_card)
+
+        # --- STEP 1 (NEW ITEM): ITEM TYPE SELECTOR ---
+        self.type_box = QGroupBox("Step 1 — Select Item Type")
+        type_lay = QHBoxLayout(self.type_box)
+        type_lay.setSpacing(10)
         self.item_mode = QComboBox(self)
-        self.item_mode.addItem(t("mode_regular"), "regular")
-        self.item_mode.addItem(t("mode_units"), "loose_qty")
-        self.item_mode.addItem(t("mode_weight"), "loose_weight")
-        self.item_mode.hide()  # state model; the visible segmented buttons are below
+        self.item_mode.addItem("Standard Stock (MRP / Packaged)", "regular")
+        self.item_mode.addItem("Loose — Weight (Rice, Pulses, Atta)", "loose_weight")
+        self.item_mode.addItem("Loose — Pieces (Eggs, etc.)", "loose_qty")
+        self.item_mode.hide()
+
         self.mode_buttons = {}
         mode_group = QButtonGroup(self)
         mode_group.setExclusive(True)
-        for index, mode in enumerate(("regular", "loose_qty", "loose_weight")):
-            label = (t("mode_regular"), t("mode_units"), t("mode_weight"))[index]
+        for mode, label in (
+            ("regular", "Standard Stock (MRP & Pack)"),
+            ("loose_weight", "Loose by Weight (Rice, Pulses — kg / g)"),
+            ("loose_qty", "Loose by Pieces (Eggs — pcs)"),
+        ):
             b = QPushButton(label)
             b.setObjectName("modeChoice")
             b.setCheckable(True)
-            b.setChecked(index == 0)
+            b.setChecked(mode == "regular")
             b.clicked.connect(lambda _=False, m=mode: self.select_item_mode(m))
             mode_group.addButton(b)
-            mode_row.addWidget(b)
+            type_lay.addWidget(b, 1)
             self.mode_buttons[mode] = b
-        mode_row.addStretch()
-        self.v.addLayout(mode_row)
+        bv.addWidget(self.type_box)
         self.item_mode.currentIndexChanged.connect(self.update_loose_fields)
 
-        # Product details stay separate from the way stock is measured. In
-        # particular, changing to weight mode never overwrites the product Unit.
+        # --- STEP 2 (NEW ITEM): PRODUCT DETAILS (hides package fields for loose items) ---
         self.common_fields = {}
+        self.common_labels = {}
         self.fields = {}
-        common_grid = QGridLayout()
-        for n, key in enumerate(COMMON_FIELDS):
-            r, c = divmod(n, 3)
-            span = 1
-            if key == "remarks":
-                r, c, span = (len(COMMON_FIELDS) + 2) // 3, 0, 3
-            label = QLabel(t("f_" + key))
+
+        self.product_box = QGroupBox("Step 2 — Product Details")
+        prod_grid = QGridLayout(self.product_box)
+        prod_specs = (
+            ("name", 0, 0),
+            ("category", 0, 1),
+            ("company", 0, 2),
+            ("barcode", 1, 0),
+            ("weight", 1, 1),
+            ("unit", 1, 2),
+        )
+        for key, r, c in prod_specs:
+            lbl = QLabel(t("f_" + key))
             if key == "unit":
                 w = QComboBox()
                 w.addItems(["g", "kg", "ml", "L", "pcs"])
             else:
                 w = QLineEdit()
-            common_grid.addWidget(label, r * 2, c)
-            common_grid.addWidget(w, r * 2 + 1, c, 1, span)
+            prod_grid.addWidget(lbl, r * 2, c)
+            prod_grid.addWidget(w, r * 2 + 1, c)
             self.common_fields[key] = w
-        self.v.addLayout(common_grid)
+            self.common_labels[key] = lbl
+        self.common_fields["name"].setPlaceholderText("Required (e.g. Basmati Rice, Lux Soap, Eggs)")
+        self.common_fields["barcode"].setPlaceholderText("Scan barcode (optional)")
+        self.common_fields["weight"].setPlaceholderText("e.g. 500")
+        bv.addWidget(self.product_box)
 
-        self.mode_fields = {"units": {}, "weight": {}}
+        # --- STEP 3: QUANTITY & PRICING (QStackedWidget — only the active item type is shown) ---
+        self.mode_fields = {"regular": {}, "loose_weight": {}, "loose_qty": {}}
         self.mode_groups = {}
-        mode_layout = QHBoxLayout()
+        self.mode_stack = QStackedWidget()
         definitions = {
-            "units": ("units_section_title", "hint_units_section", {
-                "qty": "qty_units_label", "buy": "buy_units_label", "mrp": "mrp_units_label",
-                "sell": "sell_units_label", "reorder": "reorder_units_label"}),
-            "weight": ("weight_section_title", "hint_weight_section", {
-                "qty": "qty_weight_label", "buy": "buy_weight_label",
-                "sell": "sell_weight_label", "reorder": "reorder_weight_label"}),
+            "regular": (
+                "Quantity & Pricing — Standard Stock (MRP)",
+                "Enter total packs/units bought and per-unit prices. Selling price cannot exceed MRP.",
+                {
+                    "qty": ("Quantity (packs / units) *", "e.g. 24"),
+                    "buy": ("Buy Price (₹ / unit) *", "e.g. 20.00"),
+                    "mrp": ("MRP (₹ / unit) *", "e.g. 30.00"),
+                    "sell": ("Sell Price (₹ / unit) *", "e.g. 28.00"),
+                    "reorder": ("Low-stock alert (units)", "Default: 5"),
+                },
+            ),
+            "loose_weight": (
+                "Quantity & Pricing — Loose by Weight (kg → g)",
+                "Enter total weight in kg and prices per kg. Billing deducts in grams and calculates the exact price automatically.",
+                {
+                    "qty": ("Bought Weight (kg) *", "e.g. 50 or 25.5"),
+                    "buy": ("Buy Price (₹ / kg) *", "e.g. 55.00"),
+                    "sell": ("Sell Price (₹ / kg) *", "e.g. 64.00"),
+                    "reorder": ("Low-stock alert (kg)", "Default: 5"),
+                },
+            ),
+            "loose_qty": (
+                "Quantity & Pricing — Loose by Pieces",
+                "Enter total pieces bought and per-piece prices (no MRP needed).",
+                {
+                    "qty": ("Quantity (pieces) *", "e.g. 300"),
+                    "buy": ("Buy Price (₹ / piece) *", "e.g. 5.50"),
+                    "sell": ("Sell Price (₹ / piece) *", "e.g. 7.00"),
+                    "reorder": ("Low-stock alert (pieces)", "Default: 5"),
+                },
+            ),
         }
-        for mode_key, (title_key, hint_key, labels) in definitions.items():
-            box = QGroupBox(t(title_key))
+        for mode_key, (title_text, hint_text, labels) in definitions.items():
+            box = QGroupBox(title_text)
             box.setObjectName("stockModePanel")
             grid = QGridLayout(box)
-            for n, (field_key, label_key) in enumerate(labels.items()):
-                r, c = divmod(n, 2)
-                grid.addWidget(QLabel(t(label_key)), r * 2, c)
+            for n, (field_key, (label_text, placeholder)) in enumerate(labels.items()):
+                r, c = divmod(n, 3)
+                grid.addWidget(QLabel(label_text), r * 2, c)
                 w = QLineEdit()
+                w.setPlaceholderText(placeholder)
+                w.textChanged.connect(self._update_stock_preview)
                 grid.addWidget(w, r * 2 + 1, c)
                 self.mode_fields[mode_key][field_key] = w
-            hint = QLabel(t(hint_key))
+            hint = QLabel(hint_text)
             hint.setWordWrap(True)
             hint.setStyleSheet("color:#536b60; font-weight:400; padding-top:4px;")
-            grid.addWidget(hint, 6, 0, 1, 2)
+            grid.addWidget(hint, 4, 0, 1, 3)
             self.mode_groups[mode_key] = box
-            mode_layout.addWidget(box, 1)
-        self.v.addLayout(mode_layout)
+            self.mode_stack.addWidget(box)
+        bv.addWidget(self.mode_stack)
 
+        # --- LIVE COST & BILLING RATE PREVIEW BAR ---
+        self.preview_bar = QFrame()
+        self.preview_bar.setObjectName("previewBar")
+        pb_lay = QHBoxLayout(self.preview_bar)
+        pb_lay.setContentsMargins(12, 8, 12, 8)
+        self.stock_preview = QLabel("Batch cost: ₹0.00")
+        self.stock_preview.setStyleSheet("font-weight:700; color:#183b2c;")
+        pb_lay.addWidget(self.stock_preview)
+        bv.addWidget(self.preview_bar)
+
+        # --- COLLAPSIBLE OPTIONAL BATCH & SUPPLIER DETAILS ---
+        self.optional_toggle = QPushButton("▸  Optional: Supplier, Bill No., Batch, Expiry & Remarks")
+        self.optional_toggle.setObjectName("optionalToggle")
+        self.optional_toggle.setCheckable(True)
+        self.optional_toggle.setChecked(False)
+        self.optional_toggle.toggled.connect(self._toggle_optional_details)
+        bv.addWidget(self.optional_toggle)
+
+        self.optional_box = QGroupBox("Optional Batch & Supplier Details")
+        opt_grid = QGridLayout(self.optional_box)
+        opt_specs = (
+            ("supplier", 0, 0, 1),
+            ("invoice_no", 0, 1, 1),
+            ("batch_code", 0, 2, 1),
+            ("expiry", 1, 0, 1),
+            ("serial_no", 1, 1, 1),
+            ("remarks", 2, 0, 3),
+        )
+        for key, r, c, span in opt_specs:
+            lbl = QLabel(t("f_" + key))
+            w = QLineEdit()
+            opt_grid.addWidget(lbl, r * 2, c)
+            opt_grid.addWidget(w, r * 2 + 1, c, 1, span)
+            self.common_fields[key] = w
+            self.common_labels[key] = lbl
+        self.common_fields["expiry"].setPlaceholderText("YYYY-MM-DD (optional)")
+        self.optional_box.hide()
+        bv.addWidget(self.optional_box)
+        bv.addStretch()
+
+        # Autocomplete setup for Existing Item lookup boxes
         self.finders = {}
         self.find_key = "name"
         self.find_timer = QTimer(self)
         self.find_timer.setSingleShot(True)
         self.find_timer.setInterval(150)
         self.find_timer.timeout.connect(self.refresh_products)
-        for key in ("barcode", "name"):
+        for key, widget in (("barcode", self.find_barcode), ("name", self.find_name)):
             model = QStringListModel()
-            comp = QCompleter(model, self.common_fields[key])
+            comp = QCompleter(model, widget)
             comp.setCaseSensitivity(Qt.CaseInsensitive)
             comp.setCompletionMode(QCompleter.UnfilteredPopupCompletion)
             comp.activated[str].connect(lambda text: QTimer.singleShot(0, lambda: self.pick_product(text)))
-            self.common_fields[key].setCompleter(comp)
-            self.common_fields[key].textChanged.connect(lambda _text, k=key: self.typed(k))
+            widget.setCompleter(comp)
+            widget.textChanged.connect(lambda _text, k=key: self.typed(k))
             self.finders[key] = model
-        self.common_fields["barcode"].returnPressed.connect(self.barcode_enter)
-        self.common_fields["name"].returnPressed.connect(self.name_enter)
+        self.find_barcode.returnPressed.connect(self.barcode_enter)
+        self.find_name.returnPressed.connect(self.name_enter)
+        self.common_fields["barcode"].returnPressed.connect(self.new_barcode_enter)
+        self.common_fields["name"].returnPressed.connect(lambda: self.common_fields["category"].setFocus())
+
+        # Fixed bottom action bar
         row = QHBoxLayout()
         row.addStretch()
         row.addWidget(button(t("clear_form"), lambda: self.set_mode(self.mode_new)))
         self.save_btn = button(t("save"), self.save_stock, "gold")
         row.addWidget(self.save_btn)
         self.v.addLayout(row)
-        self.v.addStretch()
         self.set_mode(True)
+
+    def _toggle_optional_details(self, checked):
+        self.optional_box.setVisible(checked and (self.mode_new or self.chosen is not None))
+        arrow = "▾" if checked else "▸"
+        self.optional_toggle.setText(f"{arrow}  Optional: Supplier, Bill No., Batch, Expiry & Remarks")
+
+    def _update_stock_preview(self):
+        if not hasattr(self, "stock_preview"):
+            return
+        mode = self.item_mode.currentData() if hasattr(self, "item_mode") else "regular"
+        fields = self.mode_fields.get(mode, {})
+        try:
+            qty = Decimal(fields["qty"].text().strip() or "0")
+            buy = Decimal(fields["buy"].text().strip() or "0")
+            sell = Decimal(fields["sell"].text().strip() or "0")
+            if qty < 0 or buy < 0 or sell < 0:
+                raise InvalidOperation
+            total_cost = qty * buy
+            if mode == "loose_weight":
+                grams = int((qty * Decimal(1000)).to_integral_value())
+                per_100g = sell / Decimal(10)
+                self.stock_preview.setText(
+                    f"Batch cost: {money(total_cost)}   •   Stored stock: {grams:,} g ({plain(qty)} kg)   •   "
+                    f"Billing rate: {money(per_100g)} / 100 g"
+                )
+            elif mode == "loose_qty":
+                self.stock_preview.setText(
+                    f"Batch cost: {money(total_cost)}   •   Stored stock: {int(qty):,} pcs   •   Sell: {money(sell)} / pc"
+                )
+            else:
+                self.stock_preview.setText(
+                    f"Batch cost: {money(total_cost)}   •   Stored stock: {int(qty):,} units   •   Sell: {money(sell)} / unit"
+                )
+        except Exception:
+            self.stock_preview.setText("Batch cost: —")
 
     def select_item_mode(self, mode):
         index = self.item_mode.findData(mode)
@@ -917,26 +1102,34 @@ class App(QMainWindow):
             self.item_mode.setCurrentIndex(index)
 
     def update_loose_fields(self):
-        mode = self.item_mode.currentData()
-        active_panel = "weight" if mode == "loose_weight" else "units"
-        self.mode_groups["units"].setEnabled(active_panel == "units" and (self.mode_new or self.chosen is not None))
-        self.mode_groups["weight"].setEnabled(active_panel == "weight" and (self.mode_new or self.chosen is not None))
-        # MRP applies only to regular, unit-counted goods. Both loose modes
-        # intentionally do not use MRP.
-        if "mrp" in self.mode_fields["units"]:
-            # Disable MRP for loose items without clearing the value. If the user
-            # switches back to Regular, their previously entered MRP is retained.
-            self.mode_fields["units"]["mrp"].setEnabled(mode == "regular" and (self.mode_new or self.chosen is not None))
+        mode = self.item_mode.currentData() or "regular"
+        ready = bool(self.mode_new or self.chosen is not None)
+
+        # Show/hide sections progressively so users never see irrelevant or unready inputs
+        self.existing_lookup_box.setVisible((not self.mode_new) and self.chosen is None)
+        self.selected_card.setVisible((not self.mode_new) and self.chosen is not None)
+        self.type_box.setVisible(self.mode_new)
+        self.product_box.setVisible(self.mode_new)
+        self.mode_stack.setVisible(ready)
+        self.preview_bar.setVisible(ready)
+        self.optional_toggle.setVisible(ready)
+        self.optional_box.setVisible(ready and self.optional_toggle.isChecked())
+
+        self.mode_stack.setCurrentWidget(self.mode_groups[mode])
+
+        # Hide package-specific fields (barcode, pack weight, unit, serial no.) for loose items
+        is_regular = (mode == "regular")
+        for key in ("barcode", "weight", "unit", "serial_no"):
+            if key in self.common_labels:
+                self.common_labels[key].setVisible(is_regular)
+                self.common_fields[key].setVisible(is_regular)
+
         self.fields = dict(self.common_fields)
-        self.fields.update(self.mode_fields[active_panel])
-        can_choose = bool(self.mode_new)
+        self.fields.update(self.mode_fields[mode])
         for m, b in self.mode_buttons.items():
-            b.setEnabled(can_choose)
             b.setChecked(m == mode)
-        # Re-apply disabled appearance after mode/record changes.
-        if not (self.mode_new or self.chosen is not None):
-            for box in self.mode_groups.values():
-                box.setEnabled(False)
+        self.save_btn.setEnabled(ready)
+        self._update_stock_preview()
 
     def set_locked(self, keys, locked):
         for k in keys:
@@ -946,10 +1139,13 @@ class App(QMainWindow):
             w.setEnabled(not locked) if isinstance(w, QComboBox) else w.setReadOnly(locked)
 
     def set_mode(self, new):
-        """New item or Existing item; clears fields and locks entry until selection."""
+        """New item or Existing item; clears fields and shows only what is needed now."""
         self.mode_new = new
         self.chosen = None
+        self.find_rows = {}
         self.seg[new].setChecked(True)
+        self.find_barcode.clear()
+        self.find_name.clear()
         for w in self.common_fields.values():
             if isinstance(w, QComboBox):
                 w.setCurrentText("g")
@@ -962,22 +1158,14 @@ class App(QMainWindow):
                 w.clear()
                 w.setReadOnly(False)
                 w.setEnabled(True)
+        self.optional_toggle.setChecked(False)
         self.item_mode.setCurrentIndex(0)
         self.update_loose_fields()
         for model in self.finders.values():
             model.setStringList([])
-        if not new:
-            for key, w in self.common_fields.items():
-                if key not in ("barcode", "name"):
-                    w.setEnabled(False) if isinstance(w, QComboBox) else w.setReadOnly(True)
-            for mode_map in self.mode_fields.values():
-                for w in mode_map.values():
-                    w.setReadOnly(True)
-                    w.setEnabled(False)
-        self.save_btn.setEnabled(new)
         self.mode_hint.setText(t("hint_new" if new else "hint_old"))
         self.pid_label.setText("")
-        self.common_fields["barcode"].setFocus()
+        self.focus_stock_in()
 
     def set_field(self, key, value):
         w = self.fields.get(key)
@@ -994,8 +1182,9 @@ class App(QMainWindow):
 
     def refresh_products(self):
         key = self.find_key
+        widget = self.find_barcode if key == "barcode" else self.find_name
         model = self.finders[key]
-        text = self.fields[key].text().strip()
+        text = widget.text().strip()
         if self.mode_new or self.chosen is not None or not text or " · " in text:
             model.setStringList([])
             return
@@ -1006,8 +1195,8 @@ class App(QMainWindow):
         self.find_rows = {" · ".join(p for p in (r["code"], r["name"], r["company"], r["barcode"]) if p): r
                           for r in rows}
         model.setStringList(list(self.find_rows))
-        if rows and self.fields[key].hasFocus():
-            self.fields[key].completer().complete()
+        if rows and widget.hasFocus():
+            widget.completer().complete()
 
     def pick_product(self, text):
         row = self.find_rows.get(text)
@@ -1015,65 +1204,80 @@ class App(QMainWindow):
             self.use_product(row)
 
     def use_product(self, row):
-        """An existing item was chosen: fill in its details, lock them, and open the batch fields."""
+        """An existing item was chosen: show a clean summary card and open only its batch entry fields."""
         self.chosen = row
         mode = row.get("item_mode", "regular")
         self.item_mode.setCurrentIndex(max(0, self.item_mode.findData(mode)))
         self.update_loose_fields()
-        self.item_mode.setEnabled(False)
+
+        # Populate internal fields so save_stock/parse_stock stay consistent
         for k in PRODUCT_FIELDS:
-            self.set_field(k, row[k])
+            val = row[k]
+            if k == "reorder" and mode == "loose_weight" and val is not None:
+                val = Decimal(val) / Decimal(1000)
+            self.set_field(k, val)
         last = db.last_batch(row["product_id"])
         if last:
-            for k in ("supplier", "buy", "mrp", "sell"):
-                self.set_field(k, last[k])
-        self.update_loose_fields()
-        for w in self.common_fields.values():
-            if isinstance(w, QComboBox):
-                w.setEnabled(True)
-            else:
-                w.setReadOnly(False)
-        for mode_map in self.mode_fields.values():
-            for w in mode_map.values():
-                w.setReadOnly(False)
-                w.setEnabled(True)
-        self.set_locked(PRODUCT_FIELDS, True)
-        if "mrp" in self.fields and mode != "regular":
-            self.fields["mrp"].setEnabled(False)
-        self.save_btn.setEnabled(True)
+            self.set_field("supplier", last["supplier"])
+            for k in ("buy", "mrp", "sell"):
+                if k in self.fields:
+                    val = db.shown_price(row, last[k]) if mode == "loose_weight" else last[k]
+                    self.set_field(k, val)
+
+        mode_badge = {
+            "regular": "Standard Stock (MRP)",
+            "loose_weight": "Loose by Weight (kg / g)",
+            "loose_qty": "Loose by Pieces",
+        }.get(mode, "Standard Stock")
+        extras = [p for p in (row.get("company"), row.get("category"), wt(row) if mode == "regular" else "") if p]
+        meta = "  •  ".join(extras)
+        esc = html.escape
+        self.selected_info.setText(
+            f"<b style='color:#0f5c43; font-size:12pt;'>{esc(row['code'])} — {esc(row['name'])}</b>"
+            f"&nbsp;&nbsp;<span style='background:#f2b01e; color:#1b241f; padding:2px 6px; border-radius:4px; font-weight:700;'>{esc(mode_badge)}</span>"
+            + (f"<br><span style='color:#4d6359;'>{esc(meta)}</span>" if meta else "")
+        )
         self.pid_label.setText(t("pid_is", row["code"]))
+        self._update_stock_preview()
         self.fields["qty"].setFocus()
+        self.fields["qty"].selectAll()
+
+    @safe
+    def new_barcode_enter(self):
+        text = self.common_fields["barcode"].text().strip()
+        row = db.find_product_exact(text) if text else None
+        if row:
+            raise ValueError(t("e_dupe", row["code"], row["name"]))
+        self.common_fields["name"].setFocus()
 
     @safe
     def barcode_enter(self):
-        text = self.common_fields["barcode"].text().strip()
-        if self.chosen is not None:
-            return self.fields["qty"].setFocus()
-        if not self.mode_new and text in self.find_rows:
+        text = self.find_barcode.text().strip()
+        if text in self.find_rows:
             return self.use_product(self.find_rows[text])
         row = db.find_product_exact(text) if text else None
-        if self.mode_new:
-            if row:
-                raise ValueError(t("e_dupe", row["code"], row["name"]))
-            self.common_fields["name"].setFocus()
-        elif row:
+        if row:
             self.use_product(row)
         else:
             raise ValueError(t("e_none"))
 
     @safe
     def name_enter(self):
-        text = self.common_fields["name"].text().strip()
-        if not self.mode_new and self.chosen is None and text in self.find_rows:
+        text = self.find_name.text().strip()
+        if text in self.find_rows:
             self.use_product(self.find_rows[text])
-        else:
-            self.common_fields["category"].setFocus()
+        elif text:
+            rows = db.find_products(text)
+            if len(rows) == 1:
+                self.use_product(rows[0])
 
-    def parse_stock(self, d):
+    def parse_stock(self, d, mode_override=None):
         """Checks one stock entry (form or CSV row, all text) and returns (product, batch)."""
         if not d["name"]:
             raise ValueError(t("e_name"))
-        item_mode = self.item_mode.currentData()
+        item_mode = mode_override or self.item_mode.currentData() or "regular"
+        if item_mode not in ("regular", "loose_weight", "loose_qty"):
+            raise ValueError(f"Unsupported item_mode: {item_mode}")
         try:
             entered_qty = Decimal(str(d.get("qty", "")).strip())
             if not entered_qty.is_finite() or entered_qty <= 0:
@@ -1091,24 +1295,48 @@ class App(QMainWindow):
                 reorder_value = Decimal(5)
         except (InvalidOperation, ValueError):
             raise ValueError(t("e_num", d.get("reorder", "")))
-        # Weight stock is entered in kg and stored in grams so billing can deduct grams.
-        qty = int((entered_qty * Decimal(1000)).to_integral_value()) if item_mode == "loose_weight" else int(entered_qty)
-        reorder = int((reorder_value * Decimal(1000)).to_integral_value()) if item_mode == "loose_weight" else int(reorder_value)
+
+        # Weight stock is entered in kg and stored in grams; prices entered per kg and stored per 100 g.
+        is_wt = (item_mode == "loose_weight")
+        qty = int((entered_qty * Decimal(1000)).to_integral_value()) if is_wt else int(entered_qty)
+        reorder = int((reorder_value * Decimal(1000)).to_integral_value()) if is_wt else int(reorder_value)
+
         prices = {k: num(d.get(k, "0") or "0") for k in ("buy", "mrp", "sell")}
-        if item_mode in ("loose_qty", "loose_weight"):
+        if is_wt:
+            prices["buy"] = db.stored_price({"item_mode": "loose_weight"}, prices["buy"])
+            prices["sell"] = db.stored_price({"item_mode": "loose_weight"}, prices["sell"])
+            prices["mrp"] = Decimal("0.00")
+        elif item_mode == "loose_qty":
             prices["mrp"] = Decimal("0.00")
         elif prices["sell"] > prices["mrp"]:
             raise ValueError(t("e_mrp"))
+
         try:
             expiry = date.fromisoformat(d["expiry"]) if d["expiry"] else None
         except ValueError:
             raise ValueError(t("e_date"))
-        product = dict(barcode=d["barcode"] or None, name=d["name"], category=d["category"],
-                       company=d["company"], weight=num(d.get("weight", ""), "0.001", True),
-                       unit=(d.get("unit") or "g"), item_mode=item_mode, reorder=reorder)
-        batch = dict(supplier=d["supplier"], invoice_no=d["invoice_no"], serial_no=d["serial_no"], qty=qty,
-                     qty_left=qty, expiry=expiry, remarks=d["remarks"], **prices,
-                     batch_code=d["batch_code"] or f"B{datetime.now():%y%m%d%H%M%S}")
+
+        product = dict(
+            barcode=(d["barcode"] or None) if item_mode == "regular" else None,
+            name=d["name"],
+            category=d["category"],
+            company=d["company"],
+            weight=None if item_mode != "regular" else num(d.get("weight", ""), "0.001", True),
+            unit="kg" if is_wt else ("pcs" if item_mode == "loose_qty" else (d.get("unit") or "g")),
+            item_mode=item_mode,
+            reorder=reorder,
+        )
+        batch = dict(
+            supplier=d["supplier"],
+            invoice_no=d["invoice_no"],
+            serial_no=d["serial_no"] if item_mode == "regular" else "",
+            qty=qty,
+            qty_left=qty,
+            expiry=expiry,
+            remarks=d["remarks"],
+            **prices,
+            batch_code=d["batch_code"] or f"B{datetime.now():%y%m%d%H%M%S}",
+        )
         return product, batch
 
     @safe
@@ -1135,8 +1363,9 @@ class App(QMainWindow):
         else:
             pid = db.add_stock(batch, product_id=self.chosen["product_id"])
         added_quantity = quantity_text(product, batch["qty"])
+        saved_name = d["name"]
         self.set_mode(self.mode_new)
-        QMessageBox.information(self, t("saved"), t("added", added_quantity, d["name"], pid))
+        QMessageBox.information(self, t("saved"), t("added", added_quantity, saved_name, pid))
 
     @safe
     def save_template(self):
@@ -1144,9 +1373,13 @@ class App(QMainWindow):
         if path:
             with open(path, "w", newline="", encoding="utf-8-sig") as f:
                 out = csv.writer(f)
-                out.writerow(["product_id"] + FIELDS)
-                out.writerow(["", "8901234", "Sample soap", "Care", "Lux", "B1", "", "100", "g", "24", "20",
+                out.writerow(["product_id", "item_mode"] + FIELDS)
+                out.writerow(["", "regular", "8901234", "Sample soap", "Care", "Lux", "B1", "", "100", "g", "24", "20",
                               "30", "28", "2027-12-31", "5", "Rahim Traders", "INV-1", ""])
+                out.writerow(["", "loose_weight", "", "Basmati Rice", "Grains", "Local", "", "", "", "kg", "50", "55",
+                              "0", "64", "", "5", "Rahim Traders", "INV-2", "Entered in kg & Rs/kg"])
+                out.writerow(["", "loose_qty", "", "Farm Eggs", "Dairy", "Local", "", "", "", "pcs", "300", "5.50",
+                              "0", "7.00", "", "30", "Rahim Traders", "INV-3", "Entered in pcs & Rs/pc"])
 
     @safe
     def import_csv(self):
@@ -1162,7 +1395,8 @@ class App(QMainWindow):
         items, errors = [], []
         for n, r in enumerate(rows, start=2):  # row 1 is the header
             try:
-                product, batch = self.parse_stock({k: r.get(k, "") for k in FIELDS})
+                row_mode = r.get("item_mode", "").strip() or "regular"
+                product, batch = self.parse_stock({k: r.get(k, "") for k in FIELDS}, mode_override=row_mode)
                 pid = r.get("product_id", "").upper()
                 if pid and not db.find_product_exact(pid):
                     raise ValueError(t("e_pid", pid))
@@ -1252,7 +1486,9 @@ class App(QMainWindow):
                                      r["batch_code"], r["serial_no"] or "", when(r["created"]),
                                      r["supplier"] or "", r["invoice_no"] or "", r["expiry"] or "",
                                      quantity_text(r, r["qty"]), quantity_text(r, r["qty_left"]),
-                                     money(r["buy"]), money(r["mrp"]), money(r["sell"]),
+                                     money(r["buy"]) + (f" {price_basis_short(r)}" if price_basis_short(r) else ""),
+                                     "—" if r.get("item_mode") in ("loose_qty", "loose_weight") else money(r["mrp"]),
+                                     money(r["sell"]) + (f" {price_basis_short(r)}" if price_basis_short(r) else ""),
                                      r["remarks"] or ""),
                                  "out" if r["qty_left"] == 0 else "low" if r["qty_left"] < r["reorder"] else "")
                                 for i, r in self.batch_rows.items()])
@@ -2279,7 +2515,21 @@ def main():
     cloud_retry_timer.start(6 * 60 * 60 * 1000)
     QTimer.singleShot(5000, start_cloud_reporting)
 
-    app.exec()
+    while True:
+        app.exec()
+        win = window_holder.get("window")
+        if not (win is not None and getattr(win, "_switching_user", False)):
+            break
+        window_holder["window"] = None
+        next_user = auth.login()
+        if not next_user:
+            break
+        db.CURRENT_USER_ID = next_user["user_id"]
+        next_win = App(next_user)
+        if icon_path.exists():
+            next_win.setWindowIcon(QIcon(str(icon_path)))
+        next_win.showMaximized()
+        window_holder["window"] = next_win
 
 
 if __name__ == "__main__":
